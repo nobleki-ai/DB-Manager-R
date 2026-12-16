@@ -1,0 +1,15 @@
+/target
+/target_sym
+/shots
+/dist
+/portable
+# machine-specific build settings (copy .cargo/config.toml.example instead)
+/.cargo/config.toml
+# internal build notes
+/MECHANICS.md
+/mechanics.json
+*.tmp
+/github_repo
+/github_release_upload
+# local toolchain pin (Windows MinGW); CI uses the stable toolchain for each system
+/rust-toolchain.toml

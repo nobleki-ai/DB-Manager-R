@@ -1,0 +1,80 @@
+[package]
+name = "database4_rs"
+version = "1.0.0"
+edition = "2024"
+description = "DB Manager -R: a light desktop database manager for SQLite (incl. encrypted), Access, SQL Server, MySQL/MariaDB, PostgreSQL and CSV/Excel files"
+license = "MIT"
+readme = "README.md"
+keywords = ["database", "sqlite", "gui", "sql", "egui"]
+categories = ["database", "gui"]
+publish = false
+
+[features]
+# extra scripted screens used to take the documentation screenshots; off in normal builds
+test-hooks = []
+
+[dependencies]
+aes = "0.8"
+arboard = { version = "3.7.0", default-features = false }
+calamine = "0.40.0"
+cbc = "0.1"
+chrono = "0.4.45"
+eframe = "0.31"
+egui_extras = "0.31"
+futures-util = "0.3.34"
+getrandom = "0.2"
+hmac = "0.12"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+mysql = { version = "28.0.4", default-features = false, features = ["native-tls", "buffer-pool"] }
+native-tls = "0.2.18"
+pbkdf2 = "0.12"
+postgres = "0.19.15"
+postgres-native-tls = "0.5.3"
+rfd = "0.15"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rust_xlsxwriter = "0.105.0"
+sha2 = "0.10"
+tiberius = { version = "0.13.0", features = ["chrono"] }
+tokio = { version = "1.54.1", features = ["rt", "net", "time"] }
+tokio-util = { version = "0.7.20", features = ["compat"] }
+
+[profile.dev]
+opt-level = 2
+debug = false
+strip = true
+panic = "abort"
+incremental = false
+lto = "fat"
+codegen-units = 1
+[profile.dev.package."*"]
+opt-level = "s"
+debug = false
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+[profile.dev.package.egui]
+opt-level = 2
+[profile.dev.package.epaint]
+opt-level = 2
+
+[profile.release]
+opt-level = 2
+strip = true
+panic = "abort"
+lto = "fat"
+codegen-units = 1
+debug = false
+[profile.release.package."*"]
+opt-level = "s"
+[profile.release.package.libsqlite3-sys]
+opt-level = 2
+[profile.release.package.egui]
+opt-level = 2
+[profile.release.package.epaint]
+opt-level = 2
+
+[target.'cfg(windows)'.dependencies]
+odbc-api = "30.1.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# bundle OpenSSL so the Linux program needs no system TLS library
+openssl = { version = "0.10", features = ["vendored"] }

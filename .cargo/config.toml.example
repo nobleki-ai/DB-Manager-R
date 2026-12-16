@@ -1,0 +1,15 @@
+# Example Cargo config for building DB Manager -R from a fresh clone on Windows.
+# Copy this file to .cargo/config.toml and replace <REPO> with the full path of the cloned folder.
+# The two small folders only hold empty stand-ins for libgcc_eh (needed with some TDM-GCC / MinGW setups);
+# with a normal MinGW-w64 install you can delete the whole [env] LIBRARY_PATH line.
+[build]
+target = "i686-pc-windows-gnu"
+
+[target.i686-pc-windows-gnu]
+linker = "gcc"
+rustflags = ["-C", "link-arg=-m32"]
+
+[env]
+CFLAGS = "-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00"
+CC_i686_pc_windows_gnu = "gcc -m32"
+LIBRARY_PATH = { value = "<REPO>/gnulibs;<REPO>/gnulibs64", force = true }
