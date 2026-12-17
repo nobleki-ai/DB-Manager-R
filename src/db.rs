@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
 pub const MAX_ROWS: usize = 200_000;
+pub const PAGE_ROWS: usize = 500;
 
 #[derive(Default, Clone)]
 pub struct QueryResult {
@@ -353,6 +354,22 @@ impl Session {
             Kind::Odbc { cs, sqlserver: true } => crate::tds::list_tables(cs),
             Kind::Odbc { cs, .. } => access_list_tables(cs),
         }
+    }
+
+    pub fn browse_page_sql(&mut self, table: &str, offset: usize) -> Result<String, String> {
+        let eng = self.engine();
+        let keys = if eng == 0 { vec!["rowid".into()] } else { self.primary_keys(table)? };
+        if keys.is_empty() && offset > 0 { return Err("Paging requires a primary key for stable row ordering. Add a key or use an explicit SQL query.".into()); }
+        if eng == 2 && offset + PAGE_ROWS + 1 > MAX_ROWS { return Err("Access browsing is limited to 200,000 rows. Use a filtered SQL query for later rows.".into()); }
+        let order = if keys.is_empty() { String::new() } else { format!(" ORDER BY {}", keys.iter().map(|k| qi(eng, k)).collect::<Vec<_>>().join(", ")) };
+        let table = qi(eng, table);
+        let limit = PAGE_ROWS + 1;
+        Ok(match eng {
+            0 => format!("SELECT rowid AS _rowid_, * FROM {table}{order} LIMIT {limit} OFFSET {offset}"),
+            1 if !keys.is_empty() => format!("SELECT * FROM {table}{order} OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"),
+            1 | 2 => format!("SELECT TOP {} * FROM {table}{order}", offset + limit),
+            _ => format!("SELECT * FROM {table}{order} LIMIT {limit} OFFSET {offset}"),
+        })
     }
 
     pub fn browse_sql(&self, table: &str) -> String {

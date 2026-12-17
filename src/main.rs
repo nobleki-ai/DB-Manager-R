@@ -69,6 +69,8 @@ struct Profile {
 
 #[derive(Default, Clone)]
 struct Tab {
+    page_offset: usize,
+    next_page: bool,
     table: Option<String>,
     edit_mode: bool,
     sql: String,
@@ -715,6 +717,8 @@ impl App {
 
     fn save_current(&mut self) {
         let t = Tab {
+            page_offset: self.safety.offset,
+            next_page: self.safety.next_page,
             table: self.browse_table.clone(),
             edit_mode: self.edit_mode,
             sql: self.sql.clone(),
@@ -728,6 +732,8 @@ impl App {
     }
     fn load_tab(&mut self, i: usize) {
         let t = std::mem::take(&mut self.tabs[i]);
+        self.safety.offset = t.page_offset;
+        self.safety.next_page = t.next_page;
         self.browse_table = t.table;
         self.edit_mode = t.edit_mode;
         self.sql = t.sql;
