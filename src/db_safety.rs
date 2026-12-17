@@ -206,3 +206,13 @@ pub fn redact_connection_string(input: &str) -> String {
     })).collect::<Vec<_>>().join(";")
 }
 
+pub fn access_diagnostic() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let env = odbc_api::Environment::new().map_err(|e| e.to_string())?;
+        let names = env.drivers().map_err(|e| e.to_string())?.into_iter().map(|d| d.description).filter(|n| n.to_ascii_lowercase().contains("access")).collect::<Vec<_>>();
+        Ok(format!("This app is {}-bit. Access drivers visible to this app: {}. The app and Office/Access driver must use the same bitness. Install Microsoft Access Database Engine if no driver is listed.", usize::BITS, if names.is_empty() { "none".into() } else { names.join(", ") }))
+    }
+    #[cfg(not(windows))]
+    { Ok("Microsoft Access requires Windows and the Microsoft Access ODBC driver.".into()) }
+}

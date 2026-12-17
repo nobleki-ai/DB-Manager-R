@@ -88,6 +88,11 @@ impl App {
                 ui.label(&self.status);
             });
         }
+        if let Some(report) = self.safety.driver_report.clone() {
+            let mut open = true;
+            egui::Window::new("Access driver diagnostic").open(&mut open).show(ctx, |ui| { ui.label(report); });
+            if !open { self.safety.driver_report = None; }
+        }
         if self.screenshot.is_none() && ctx.input(|i| i.viewport().close_requested()) && !self.safety.allow_exit {
             if self.safety.job.is_some() || self.cancel_reply.is_some() || !self.pending.is_empty() || self.edit.is_some() || self.session.as_ref().is_some_and(|s| s.has_transaction() || s.save_error.is_some()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

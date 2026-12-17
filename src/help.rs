@@ -41,6 +41,7 @@ const TOPICS: &[Topic] = &[
             "Access: choose Access, pick the .mdb or .accdb file and type its password if it has one. This uses the Microsoft Access driver installed on your PC.",
             "SQL Server: choose SQL Server, type the server (for example localhost,1433), the database name, and either use Windows login or a user name and password. Named instances written as host\\instance are not supported; use host,port instead.",
             "MySQL / MariaDB and PostgreSQL: enter the server (host or host:port), database, user and password. Verified TLS is on by default. SQL Server also requests encryption and verifies certificates. Do not disable TLS or enable SQL Server's unsafe certificate bypass on untrusted networks. These use built-in drivers.",
+            "For Access driver problems, Tools > Access driver diagnostic shows the available drivers and the app bitness. Driver and app bitness must match.",
             "CSV / Excel: choose CSV / Excel and pick one or more files. Each CSV file (or Excel sheet) becomes a table you can browse, sort, filter and query with SQL. The first row is used as column names. Changes stay in memory; use Export rows to save, or copy the table into a SQLite file.",
             "Click a database in the connection list to switch to it. Passwords for SQL Server, Access, MySQL and PostgreSQL are never saved.",
         ],

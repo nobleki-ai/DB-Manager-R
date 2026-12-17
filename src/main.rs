@@ -2312,6 +2312,11 @@ impl App {
                     if ui.checkbox(&mut self.safety.backup, "Safety backup before first operation (SQLite / Access)").changed() {
                         if let Some(s) = &mut self.session { s.backup_before_write = self.safety.backup; }
                     }
+                    if ui.button("Check Access driver...").clicked() {
+                        self.safety.driver_report = Some(match db_safety::access_diagnostic() { Ok(report) => report, Err(e) => format!("Driver check failed: {e}") });
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if ui.button("Export rows (Excel, CSV, JSON)...").clicked() { self.export_data(false); ui.close_menu(); }
                     if ui.button("Import CSV / Excel...").clicked() { self.import_file(); ui.close_menu(); }
                     if ui.button("Design table (columns, indexes)...").clicked() { self.open_design(); ui.close_menu(); }
