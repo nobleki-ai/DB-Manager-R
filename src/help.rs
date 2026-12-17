@@ -56,6 +56,7 @@ const TOPICS: &[Topic] = &[
             "Duplicate copies the ticked rows (or the clicked row) as new rows; key columns get new values automatically. Set column... gives one column the same value in all ticked rows (or all rows shown) in one step.",
             "Review before saving: edits stay orange until Apply all. Apply stops at the first failure and keeps unattempted edits; earlier successful changes remain applied. Remove the last edit first, or Discard all. Apply/discard pending edits and finish the active cell before changing tabs or connections.",
             "Server and Access grid edits/deletes require a primary key. SQLite single-row changes stop if the identity matches more than one row. Use explicit SQL when the grid cannot safely identify a row.",
+            "Tables load 500 rows per page. Previous/Next at the bottom change pages; later server/Access pages need a primary key. Sorting, search, filters, bulk edits, profiles and export operate on the loaded page, not the whole table. Custom SQL can load up to 200,000 displayed rows; use LIMIT for large PostgreSQL queries.",
             "Made a mistake? Press Ctrl+Z (or the Undo edit button) to take back the last cell edit. A Replace all is undone in one step.",
             "Tabs: each table opens in its own tab. Use + for a blank SQL tab.",
         ],

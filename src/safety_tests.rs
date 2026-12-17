@@ -155,6 +155,34 @@ fn failed_disk_save_keeps_only_unapplied_pending_edits() {
 }
 
 #[test]
+fn paging_is_bounded_and_remembered_per_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new_sqlite(&dir.path().join("pages.db"), None).unwrap();
+    s.run("CREATE TABLE t(id INTEGER PRIMARY KEY); WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1051) INSERT INTO t SELECT x FROM n").unwrap();
+    let mut app = App::new(Some("not-saved.png".into()));
+    app.attach(s);
+    app.open_table("t", false);
+    assert_eq!(app.result.rows.len(), db::PAGE_ROWS);
+    assert!(app.safety.next_page);
+    app.start_query(String::new(), Some("t".into()), 500);
+    assert_eq!(app.result.rows[0][1], "501");
+    app.new_tab();
+    assert_eq!(app.safety.offset, 0);
+    assert!(!app.safety.next_page);
+    app.switch_tab(0);
+    assert_eq!(app.safety.offset, 500);
+    assert!(app.safety.next_page);
+    app.start_query(String::new(), Some("t".into()), 1000);
+    assert_eq!(app.result.rows.len(), 51);
+    assert!(!app.safety.next_page);
+    app.session.as_mut().unwrap().run("BEGIN").unwrap();
+    let active = app.active;
+    app.new_tab();
+    assert_eq!(app.active, active);
+    app.session.as_mut().unwrap().run("ROLLBACK").unwrap();
+}
+
+#[test]
 fn sqlite_primary_key_changes_keep_later_edits_and_undo_on_the_same_row() {
     let mut app = App::new(Some("not-saved.png".into()));
     let table = app.browse_table.clone().unwrap();

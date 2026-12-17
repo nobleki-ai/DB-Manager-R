@@ -2577,6 +2577,17 @@ impl App {
                 }
                 if !self.result.cols.is_empty() {
                     ui.label(format!("Rows: {} of {}", self.shown_rows, self.result.rows.len()));
+                    if let Some(table) = self.browse_table.clone() {
+                        if ui.add_enabled(self.safety.offset > 0 && self.pending.is_empty(), egui::Button::new("Previous")).clicked() {
+                            let offset = self.safety.offset.saturating_sub(db::PAGE_ROWS);
+                            self.start_query(String::new(), Some(table.clone()), offset);
+                        }
+                        ui.label(format!("Page {}", self.safety.offset / db::PAGE_ROWS + 1));
+                        if ui.add_enabled(self.safety.next_page && self.pending.is_empty(), egui::Button::new("Next")).clicked() {
+                            let offset = self.safety.offset + db::PAGE_ROWS;
+                            self.start_query(String::new(), Some(table.clone()), offset);
+                        }
+                    }
                     ui.separator();
                     ui.label(format!("{} selected", self.selected.len()));
                     ui.separator();
