@@ -54,6 +54,7 @@ const TOPICS: &[Topic] = &[
             "Click any cell to see the whole row in the Row detail panel. In edit mode you can change several fields there and press Save changes.",
             "Duplicate copies the ticked rows (or the clicked row) as new rows; key columns get new values automatically. Set column... gives one column the same value in all ticked rows (or all rows shown) in one step.",
             "Review before saving: in the Rows menu (table bar), turn on Review before saving. Your edits then stay orange in the grid and are not written until you press Apply all. Review lists them (you can remove single ones); Discard all throws them away.",
+            "Server and Access grid edits/deletes require a primary key. SQLite single-row changes stop if the identity matches more than one row. Use explicit SQL when the grid cannot safely identify a row.",
             "Made a mistake? Press Ctrl+Z (or the Undo edit button) to take back the last cell edit. A Replace all is undone in one step.",
             "Tabs: each table opens in its own tab. Use + for a blank SQL tab.",
         ],

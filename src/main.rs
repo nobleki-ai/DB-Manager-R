@@ -2134,8 +2134,7 @@ impl App {
             let kinds = self.result.kinds.clone();
             if let Some(s) = &mut self.session {
                 let res = if s.is_sqlite() {
-                    let sql = format!("DELETE FROM \"{}\" WHERE rowid = {}", t.replace('"', "\"\""), row[0].parse::<i64>().unwrap_or(0));
-                    s.run(&sql).map(|_| ())
+                    s.delete_sqlite_row(&t, &row[0])
                 } else {
                     s.odbc_delete(&t, &cols, &kinds, &row)
                 };

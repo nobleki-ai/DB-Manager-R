@@ -26,6 +26,25 @@ fn encrypted_database_has_no_plaintext_working_file_and_persists_returning() {
 }
 
 #[test]
+fn refuses_overwrite_ambiguous_edits_and_missing_primary_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("existing.db");
+    std::fs::write(&path, b"original bytes").unwrap();
+    assert!(Session::new_sqlite(&path, None).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"original bytes");
+    let mut session = Session::new_sqlite(&dir.path().join("rows.db"), None).unwrap();
+    session.run("CREATE TABLE t(rowid INTEGER, value TEXT); INSERT INTO t VALUES(1, 'a'),(1, 'b')").unwrap();
+    assert!(session.update_cell("t", "value", "1", "overwrite").is_err());
+    assert_eq!(session.run("SELECT value FROM t ORDER BY value").unwrap().rows, vec![vec!["a"], vec!["b"]]);
+    assert!(session.update_cell("t", "value", "invalid", "x").is_err());
+    assert!(session.delete_sqlite_row("t", "1").is_err());
+    assert_eq!(session.run("SELECT count(*) FROM t").unwrap().rows[0][0], "2");
+    assert!(db_safety::primary_predicate(1, &[], &["value".into()], &[0], &["same".into()]).is_err());
+    assert_eq!(db_safety::primary_predicate(1, &["id".into()], &["id".into(), "value".into()], &[1,0], &["7".into(), "same".into()]).unwrap(), "[id] = 7");
+    assert_eq!(db::qi(1, "a]b"), "[a]]b]");
+}
+
+#[test]
 fn credentials_are_redacted_even_with_braces_and_semicolons() {
     let text = db_safety::redact_connection_string("Driver={Access};Dbq=C:\\data.accdb;PWD={secret;other}}value};Uid=alice;password=another-secret;");
     assert_eq!(text, "Driver={Access};Dbq=C:\\data.accdb;Uid=alice");

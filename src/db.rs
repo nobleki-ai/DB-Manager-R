@@ -19,7 +19,7 @@ fn q(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-fn lit(v: &str, kind: u8, eng: u8) -> Result<String, String> {
+pub(crate) fn lit(v: &str, kind: u8, eng: u8) -> Result<String, String> {
     if v == "NULL" || (kind == 1 && v.trim().is_empty()) {
         return Ok("NULL".into());
     }
@@ -38,7 +38,7 @@ pub fn qi(eng: u8, n: &str) -> String {
     match eng {
         0 | 4 => format!("\"{}\"", n.replace('"', "\"\"")),
         3 => format!("`{}`", n.replace('`', "``")),
-        _ => format!("[{n}]"),
+        _ => format!("[{}]", n.replace(']', "]]")),
     }
 }
 
@@ -51,25 +51,6 @@ pub struct NetInfo {
     pub user: String,
     pub pw: String,
     pub tls: bool,
-}
-
-fn where_clause(cols: &[String], kinds: &[u8], row: &[String], eng: u8) -> Result<String, String> {
-    let mut parts = vec![];
-    for (i, c) in cols.iter().enumerate() {
-        let k = kinds.get(i).copied().unwrap_or(2);
-        if k == 2 {
-            continue;
-        }
-        if row[i] == "NULL" {
-            parts.push(format!("{} IS NULL", qi(eng, c)));
-        } else {
-            parts.push(format!("{} = {}", qi(eng, c), lit(&row[i], k, eng)?));
-        }
-    }
-    if parts.is_empty() {
-        return Err("This table has no column that can identify a row; use an SQL statement.".into());
-    }
-    Ok(parts.join(" AND "))
 }
 
 pub enum Kind {
@@ -400,14 +381,14 @@ impl Session {
     /// Access / SQL Server: change one cell, finding the row by its current values.
     pub fn odbc_update(&mut self, t: &str, cols: &[String], kinds: &[u8], row: &[String], c: usize, val: &str) -> Result<(), String> {
         let eng = self.engine();
-        let w = where_clause(cols, kinds, row, eng)?;
+        let w = self.row_predicate(t, cols, kinds, row)?;
         let sql = format!("UPDATE {} SET {} = {} WHERE {w}", qi(eng, t), qi(eng, &cols[c]), lit(val, kinds.get(c).copied().unwrap_or(0), eng)?);
         self.run(&sql).map(|_| ())
     }
 
     pub fn odbc_delete(&mut self, t: &str, cols: &[String], kinds: &[u8], row: &[String]) -> Result<(), String> {
         let eng = self.engine();
-        let w = where_clause(cols, kinds, row, eng)?;
+        let w = self.row_predicate(t, cols, kinds, row)?;
         self.run(&format!("DELETE FROM {} WHERE {w}", qi(eng, t))).map(|_| ())
     }
 
@@ -459,8 +440,18 @@ impl Session {
         self.run(&sql).map(|_| ())
     }
 
+    pub fn delete_sqlite_row(&mut self, table: &str, rowid: &str) -> Result<(), String> {
+        self.ensure_backup()?;
+        let id = rowid.parse::<i64>().map_err(|_| "Invalid row identity; refresh the table.".to_string())?;
+        let Kind::Sqlite { conn, .. } = &self.kind else { return Err("This operation requires SQLite.".into()); };
+        crate::db_safety::exact_change(conn, &format!("DELETE FROM {} WHERE rowid=?1", qi(0, table)), [id])?;
+        self.persist()
+    }
+
     /// Update one cell of an SQLite table by rowid.
     pub fn update_cell(&mut self, table: &str, col: &str, rowid: &str, val: &str) -> Result<(), String> {
+        self.ensure_backup()?;
+        let rowid = rowid.parse::<i64>().map_err(|_| "Invalid row identity; refresh the table.".to_string())?;
         if let Kind::Sqlite { conn, .. } = &self.kind {
             let sql = format!("UPDATE \"{}\" SET \"{}\" = ?1 WHERE rowid = ?2", table.replace('"', "\"\""), col.replace('"', "\"\""));
             let v: rusqlite::types::Value = if val == "NULL" {
@@ -472,7 +463,7 @@ impl Session {
             } else {
                 rusqlite::types::Value::Text(val.to_string())
             };
-            conn.execute(&sql, rusqlite::params![v, rowid.parse::<i64>().unwrap_or(0)]).map_err(|e| e.to_string())?;
+            crate::db_safety::exact_change(conn, &sql, rusqlite::params![v, rowid])?;
             self.persist()
         } else {
             Err("Cell editing is available for SQLite; use SQL statements for this connection.".into())
@@ -559,7 +550,7 @@ fn access_run(_cs: &str, _sql: &str) -> Result<QueryResult, String> {
 }
 
 #[cfg(windows)]
-fn read_cursor(mut cur: impl odbc_api::Cursor) -> Result<QueryResult, String> {
+pub(crate) fn read_cursor(mut cur: impl odbc_api::Cursor) -> Result<QueryResult, String> {
     use odbc_api::buffers::TextRowSet;
     let cols: Vec<String> = cur.column_names().map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
     let kinds: Vec<u8> = (0..cols.len()).map(|i| match cur.col_data_type(i as u16 + 1) { Ok(d) => { let s = format!("{d:?}"); if s.starts_with("Integer")||s.starts_with("SmallInt")||s.starts_with("TinyInt")||s.starts_with("BigInt")||s.starts_with("Bit")||s.starts_with("Numeric")||s.starts_with("Decimal") {1} else if s.starts_with("Char")||s.starts_with("Varchar")||s.starts_with("WChar")||s.starts_with("WVarchar") {0} else {2} } Err(_) => 2 }).collect();

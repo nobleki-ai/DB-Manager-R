@@ -59,6 +59,10 @@ For Access files on Windows you need the "Microsoft Access Driver (*.mdb, *.accd
 - If an encrypted save fails, further changes are blocked: **Retry saving** or **Save encrypted recovery copy** before closing. A changed-on-disk fingerprint blocks detected external overwrites; this is not a cross-process locking protocol, so use only one writer per encrypted file.
 - MySQL and PostgreSQL use verified TLS by default. SQL Server requests encryption and verifies certificates by default. SQL Server's explicitly unsafe certificate bypass and disabling MySQL/PostgreSQL TLS are opt-in compatibility choices, not recommended settings.
 
+## Safeguards in this build
+
+- **Safe row changes:** server and Access grid edits/deletes require a primary key; tables without one remain queryable. SQLite cell updates and single-row deletes roll back unless exactly one row matches. Failed undo entries are retained.
+
 ## Build from source
 
 Install [Rust](https://rustup.rs) (stable). Then:

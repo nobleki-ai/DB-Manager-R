@@ -22,6 +22,17 @@ impl SavedState {
 }
 use std::{io::Write, path::Path};
 
+pub fn exact_change(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<(), String> {
+    conn.execute_batch("SAVEPOINT db4_exact_row").map_err(|e| e.to_string())?;
+    match conn.execute(sql, params).map_err(|e| e.to_string()) {
+        Ok(1) => conn.execute_batch("RELEASE db4_exact_row").map_err(|e| e.to_string()),
+        other => {
+            conn.execute_batch("ROLLBACK TO db4_exact_row; RELEASE db4_exact_row").map_err(|e| e.to_string())?;
+            Err(match other { Err(e) => e, Ok(n) => format!("Change stopped: expected one row, matched {n}. Refresh the table.") })
+        }
+    }
+}
+
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
@@ -64,6 +75,19 @@ pub fn protect_memory(conn: &mut Connection) -> Result<(), String> {
     })).map_err(|e| e.to_string())
 }
 
+pub fn primary_predicate(engine: u8, keys: &[String], cols: &[String], kinds: &[u8], row: &[String]) -> Result<String, String> {
+    if keys.is_empty() { return Err("Safe editing needs a primary key. Add one or use an explicit SQL statement.".into()); }
+    let mut parts = Vec::new();
+    for key in keys {
+        let i = cols.iter().position(|c| c.eq_ignore_ascii_case(key)).ok_or_else(|| format!("Primary key column {key} is missing; refresh the table."))?;
+        let value = row.get(i).ok_or("The row is incomplete; refresh the table.")?;
+        let kind = kinds.get(i).copied().unwrap_or(2);
+        if value == "NULL" || kind == 2 { return Err(format!("Primary key {key} cannot be safely represented in this grid. Use SQL instead.")); }
+        parts.push(format!("{} = {}", db::qi(engine, key), db::lit(value, kind, engine)?));
+    }
+    Ok(parts.join(" AND "))
+}
+
 impl Session {
     pub fn has_transaction(&self) -> bool {
         match &self.kind { Kind::Sqlite { conn, .. } => !conn.is_autocommit(), _ => false }
@@ -92,6 +116,38 @@ impl Session {
         }
     }
 
+    pub fn primary_keys(&mut self, table: &str) -> Result<Vec<String>, String> {
+        let engine = self.engine();
+        let keys = if engine == 2 {
+            match &self.kind {
+                #[cfg(windows)]
+                Kind::Odbc { cs, .. } => {
+                    let env = odbc_api::Environment::new().map_err(|e| e.to_string())?;
+                    let conn = env.connect_with_connection_string(cs, odbc_api::ConnectionOptions::default()).map_err(|e| e.to_string())?;
+                    let cursor = conn.primary_keys(None, None, table).map_err(|e| e.to_string())?;
+                    let mut keys = Vec::new();
+                    for row in cursor {
+                        let row = row.map_err(|e| e.to_string())?;
+                        let name = row.column.as_str().map_err(|e| e.to_string())?.ok_or("The Access driver returned an empty primary key name.")?;
+                        keys.push(name.to_string());
+                    }
+                    keys
+                }
+                _ => return Err("Access editing requires Windows and its Access driver.".into()),
+            }
+        } else if engine == 1 {
+            let name = table.replace('\'', "''");
+            self.run(&format!("SELECT c.name FROM sys.indexes i JOIN sys.index_columns ic ON i.object_id=ic.object_id AND i.index_id=ic.index_id JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id WHERE i.is_primary_key=1 AND i.object_id=OBJECT_ID(N'{name}') ORDER BY ic.key_ordinal"))?.rows.into_iter().filter_map(|r| r.first().cloned()).collect()
+        } else {
+            self.schema(table)?.0.into_iter().filter(|(_, description)| description.contains("PRIMARY KEY")).map(|(name, _)| name).collect()
+        };
+        Ok(keys)
+    }
+
+    pub fn row_predicate(&mut self, table: &str, cols: &[String], kinds: &[u8], row: &[String]) -> Result<String, String> {
+        let keys = self.primary_keys(table)?;
+        primary_predicate(self.engine(), &keys, cols, kinds, row)
+    }
 }
 
 pub fn redact_connection_string(input: &str) -> String {
