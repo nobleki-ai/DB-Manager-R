@@ -52,6 +52,19 @@ fn credentials_are_redacted_even_with_braces_and_semicolons() {
 }
 
 #[test]
+fn sqlite_scripts_run_every_statement_and_finish_returning_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new_sqlite(&dir.path().join("script.db"), None).unwrap();
+    s.run("SELECT 1; CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(1); SELECT count(*) FROM t").unwrap();
+    assert_eq!(s.run("SELECT count(*) FROM t").unwrap().rows[0][0], "1");
+    let result = s.run("WITH RECURSIVE n(x) AS (SELECT 2 UNION ALL SELECT x+1 FROM n WHERE x<200003) INSERT INTO t SELECT x FROM n RETURNING id").unwrap();
+    assert_eq!(result.rows.len(), db::MAX_ROWS);
+    assert!(result.message.contains("Display limit"));
+    assert_eq!(s.run("SELECT count(*) FROM t").unwrap().rows[0][0], "200003");
+    assert!(s.delete_sqlite_row("t", "invalid").is_err());
+}
+
+#[test]
 fn encrypted_reads_do_not_rewrite_files_and_stale_writes_are_blocked() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shared.db");

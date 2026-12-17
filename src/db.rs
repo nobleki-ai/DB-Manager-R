@@ -472,45 +472,48 @@ impl Session {
 }
 
 fn run_sqlite(conn: &Connection, sql: &str) -> Result<QueryResult, String> {
-    let mut st = match conn.prepare(sql) {
-        Ok(s) => s,
-        Err(first) => {
-            // several statements (a later one may depend on an earlier one): run them as a script
-            if sql.trim().trim_end_matches(';').contains(';') {
-                conn.execute_batch(sql).map_err(|e| e.to_string())?;
-                return Ok(QueryResult { message: "All statements executed.".into(), ..Default::default() });
+    use rusqlite::fallible_iterator::FallibleIterator;
+    let mut batch = rusqlite::Batch::new(conn, sql);
+    let mut result = QueryResult::default();
+    let mut statements = 0;
+    while let Some(mut st) = batch.next().map_err(|e| e.to_string())? {
+        statements += 1;
+        let n = st.column_count();
+        if n == 0 {
+            st.execute([]).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let readonly = st.readonly();
+        let cols = st.column_names().into_iter().map(str::to_string).collect();
+        let mut rows = Vec::new();
+        let mut truncated = false;
+        let mut q = st.query([]).map_err(|e| e.to_string())?;
+        while let Some(r) = q.next().map_err(|e| e.to_string())? {
+            if rows.len() >= MAX_ROWS {
+                truncated = true;
+                // RETURNING must finish stepping so the whole write completes.
+                if readonly { break; }
+                continue;
             }
-            return Err(first.to_string());
+            let mut row = Vec::with_capacity(n);
+            for i in 0..n {
+                use rusqlite::types::ValueRef::*;
+                row.push(match r.get_ref(i).map_err(|e| e.to_string())? {
+                    Null => "NULL".to_string(),
+                    Integer(v) => v.to_string(),
+                    Real(v) => v.to_string(),
+                    Text(t) => String::from_utf8_lossy(t).to_string(),
+                    Blob(b) => format!("<blob {} bytes>", b.len()),
+                });
+            }
+            rows.push(row);
         }
-    };
-    let n = st.column_count();
-    if n == 0 {
-        drop(st);
-        conn.execute_batch(sql).map_err(|e| e.to_string())?;
-        return Ok(QueryResult { message: format!("OK. {} row(s) changed.", conn.changes()), ..Default::default() });
+        let message = format!("{} row(s).{}", rows.len(), if truncated { " Display limit reached; use a filtered query for remaining rows." } else { "" });
+        result = QueryResult { cols, rows, message, kinds: vec![] };
     }
-    let cols: Vec<String> = st.column_names().into_iter().map(|s| s.to_string()).collect();
-    let mut rows = Vec::new();
-    let mut q = st.query([]).map_err(|e| e.to_string())?;
-    while let Some(r) = q.next().map_err(|e| e.to_string())? {
-        if rows.len() >= MAX_ROWS {
-            break;
-        }
-        let mut row = Vec::with_capacity(n);
-        for i in 0..n {
-            use rusqlite::types::ValueRef::*;
-            row.push(match r.get_ref(i).map_err(|e| e.to_string())? {
-                Null => "NULL".to_string(),
-                Integer(v) => v.to_string(),
-                Real(v) => v.to_string(),
-                Text(t) => String::from_utf8_lossy(t).to_string(),
-                Blob(b) => format!("<blob {} bytes>", b.len()),
-            });
-        }
-        rows.push(row);
-    }
-    let message = format!("{} row(s).", rows.len());
-    Ok(QueryResult { cols, rows, message, kinds: vec![] })
+    if result.cols.is_empty() { result.message = format!("{statements} statement(s) executed. {} row(s) changed by the last write.", conn.changes()); }
+    else if statements > 1 { result.message.push_str(&format!(" {statements} statements executed; last result set shown.")); }
+    Ok(result)
 }
 
 #[cfg(windows)]
