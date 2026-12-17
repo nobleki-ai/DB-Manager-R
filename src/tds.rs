@@ -123,9 +123,18 @@ async fn run_async(cs: &str, sql: &str) -> Result<QueryResult, String> {
     Ok(QueryResult { cols, rows, message, kinds })
 }
 
-pub fn run(cs: &str, sql: &str) -> Result<QueryResult, String> {
+pub fn run_cancellable(cs: &str, sql: &str, cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<QueryResult, String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    rt.block_on(run_async(cs, sql))
+    rt.block_on(async {
+        tokio::select! {
+            result = tokio::time::timeout(std::time::Duration::from_secs(60), run_async(cs, sql)) => result.map_err(|_| "SQL Server query timed out after 60 seconds; verify server state before retrying a write.".to_string())?,
+            _ = async { while !cancelled.load(std::sync::atomic::Ordering::Relaxed) { tokio::time::sleep(std::time::Duration::from_millis(50)).await; } } => Err("Cancellation requested; SQL Server connection closed. Check server state before retrying writes.".into()),
+        }
+    })
+}
+
+pub fn run(cs: &str, sql: &str) -> Result<QueryResult, String> {
+    run_cancellable(cs, sql, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
 }
 
 pub fn list_tables(cs: &str) -> Result<Vec<String>, String> {

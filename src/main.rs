@@ -881,12 +881,10 @@ impl App {
         self.focus_row = None;
         self.result = QueryResult::default();
         self.browse_table = None;
-        let restore = std::mem::take(&mut self.restore);
-        for t in restore {
-            if self.tables.contains(&t) {
-                self.open_table(&t, false);
-            }
-        }
+        self.safety.offset = 0;
+        self.safety.next_page = false;
+        self.restore.retain(|t| self.tables.contains(t));
+        self.restore_next_table();
     }
 
     fn open_design(&mut self) {
@@ -1036,26 +1034,14 @@ impl App {
     }
 
     fn browse(&mut self, t: &str) {
-        if let Some(s) = &mut self.session {
+        if !self.pending.is_empty() || self.safety.job.is_some() {
+            self.status = "Apply or discard pending changes and wait for the current query first.".into();
+            return;
+        }
+        if let Some(s) = &self.session {
             let sql = s.browse_sql(t);
             self.sql = sql.clone();
-            let t0 = std::time::Instant::now();
-            let res = s.run(&sql);
-            self.last_ms = Some(t0.elapsed().as_millis());
-            match res {
-                Ok(r) => {
-                    self.status = format!("{}: {}", t, r.message);
-                    if !self.col_cache.contains_key(t) {
-                        if let Ok((c, _)) = s.schema(t) {
-                            self.col_cache.insert(t.to_string(), c);
-                        }
-                    }
-                    self.result = r;
-                    self.selected.clear();
-                    self.browse_table = Some(t.to_string());
-                }
-                Err(e) => self.status = format!("Error: {e}"),
-            }
+            self.start_query(sql, Some(t.into()), 0);
         }
     }
 
@@ -1065,24 +1051,11 @@ impl App {
             self.history.retain(|h| *h != t);
             self.history.insert(0, t);
             self.history.truncate(100);
-            save_list(&hist_file("history.txt"), &self.history.iter().map(|h| esc(h)).collect::<Vec<_>>());
-        }
-        if let Some(s) = &mut self.session {
-            let sql = self.sql.clone();
-            let t0 = std::time::Instant::now();
-            let res = s.run(&sql);
-            self.last_ms = Some(t0.elapsed().as_millis());
-            match res {
-                Ok(r) => {
-                    self.status = r.message.clone();
-                    self.result = r;
-                    self.selected.clear();
-                    self.browse_table = None;
-                }
-                Err(e) => self.status = format!("Error: {e}"),
+            if self.screenshot.is_none() {
+                save_list(&hist_file("history.txt"), &self.history.iter().map(|h| esc(h)).collect::<Vec<_>>());
             }
         }
-        self.refresh_tables();
+        self.start_query(self.sql.clone(), None, 0);
     }
 
     fn open_sqlite(&mut self, path: PathBuf, pw: Option<String>) {
@@ -3084,6 +3057,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
+        self.poll_query(ctx);
         self.ui_all(ctx);
         let title = match &self.session { Some(s) => format!("DB Manager -R  -  {}", s.label), None => "DB Manager -R".to_string() };
         if title != self.last_title {

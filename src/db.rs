@@ -553,7 +553,7 @@ fn access_list_tables(cs: &str) -> Result<Vec<String>, String> {
 fn access_run(cs: &str, sql: &str) -> Result<QueryResult, String> {
     let env = Environment::new().map_err(|e| e.to_string())?;
     let conn = env.connect_with_connection_string(cs, ConnectionOptions::default()).map_err(|e| e.to_string())?;
-    match conn.execute(sql, (), None).map_err(|e| e.to_string())? {
+    match conn.execute(sql, (), Some(30)).map_err(|e| e.to_string())? {
         Some(cur) => read_cursor(cur),
         None => Ok(QueryResult { message: "Statement executed.".into(), ..Default::default() }),
     }

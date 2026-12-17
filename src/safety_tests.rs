@@ -178,6 +178,38 @@ fn sqlite_primary_key_changes_keep_later_edits_and_undo_on_the_same_row() {
     assert_eq!(app.result.rows[0][3], city);
 }
 
+fn wait_for_query(app: &mut App) {
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.safety.job.is_some() && std::time::Instant::now() < deadline {
+        app.poll_query(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.safety.job.is_none(), "Query did not stop in time");
+}
+
+#[test]
+fn background_queries_restore_tabs_and_cancellation_leaves_connection_usable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new_sqlite(&dir.path().join("worker.db"), None).unwrap();
+    s.run("CREATE TABLE a(id INTEGER PRIMARY KEY); CREATE TABLE b(id INTEGER PRIMARY KEY)").unwrap();
+    let mut app = App::new(Some("not-saved.png".into()));
+    app.screenshot = None;
+    app.restore = vec!["a".into(), "b".into()];
+    app.attach(s);
+    wait_for_query(&mut app);
+    assert_eq!(app.tabs.len(), 2);
+    assert!(app.col_cache.contains_key("a"));
+    assert!(app.col_cache.contains_key("b"));
+    app.start_query("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT sum(x) FROM n".into(), None, 0);
+    assert!(app.session.is_none());
+    app.safety.job.as_ref().unwrap().request_cancel();
+    wait_for_query(&mut app);
+    assert!(app.status.contains("stopped"), "{}", app.status);
+    app.start_query("SELECT 42".into(), None, 0);
+    wait_for_query(&mut app);
+    assert_eq!(app.result.rows, vec![vec!["42"]]);
+}
 
 #[test]
 fn wal_backup_includes_committed_rows_without_sidecar_files() {
