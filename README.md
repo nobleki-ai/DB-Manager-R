@@ -62,6 +62,7 @@ For Access files on Windows you need the "Microsoft Access Driver (*.mdb, *.accd
 ## Safeguards in this build
 
 - **Safe row changes:** server and Access grid edits/deletes require a primary key; tables without one remain queryable. SQLite cell updates and single-row deletes roll back unless exactly one row matches. Failed undo entries are retained.
+- **Review before saving:** Apply stops at the first failed edit and keeps that edit and all unattempted edits. Earlier successful edits are not rolled back. If an edit reached the encrypted in-memory database but disk saving failed, it is not replayed; retry the save before continuing.
 - **Unsaved work:** finish the active cell and apply/discard pending edits before changing tabs or connections. Open SQLite transactions require COMMIT/ROLLBACK before navigating away. Closing warns about pending work, running queries, transactions and failed saves.
 
 ## Build from source

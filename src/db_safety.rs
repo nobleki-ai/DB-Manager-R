@@ -89,6 +89,24 @@ pub fn primary_predicate(engine: u8, keys: &[String], cols: &[String], kinds: &[
 }
 
 impl Session {
+    pub fn rowid_after_edit(&self, table: &str, column: &str, current: &str, value: &str) -> Result<String, String> {
+        let Kind::Sqlite { conn, .. } = &self.kind else { return Ok(current.into()); };
+        let mut st = conn.prepare(&format!("PRAGMA table_info({})", db::qi(0, table))).map_err(|e| e.to_string())?;
+        let keys = st.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(5)?)))
+            .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let keys = keys.into_iter().filter(|(_, _, pk)| *pk > 0).collect::<Vec<_>>();
+        let mut aliases_rowid = column.eq_ignore_ascii_case("rowid");
+        if keys.len() == 1 && keys[0].0.eq_ignore_ascii_case(column) && keys[0].1.eq_ignore_ascii_case("INTEGER") {
+            let mut st = conn.prepare(&format!("PRAGMA index_list({})", db::qi(0, table))).map_err(|e| e.to_string())?;
+            let origins = st.query_map([], |r| r.get::<_, String>(3)).map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+            aliases_rowid |= !origins.iter().any(|origin| origin == "pk");
+        }
+        if aliases_rowid {
+            value.parse::<i64>().map(|v| v.to_string()).map_err(|_| "A row identity must be a whole number in the SQLite integer range. Use SQL for other conversions.".into())
+        } else { Ok(current.into()) }
+    }
+
     pub fn has_transaction(&self) -> bool {
         match &self.kind { Kind::Sqlite { conn, .. } => !conn.is_autocommit(), _ => false }
     }

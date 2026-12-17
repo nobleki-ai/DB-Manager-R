@@ -29,6 +29,7 @@ enum Dialog {
     AddRow,
 }
 
+#[derive(Clone)]
 struct UndoEntry {
     group: u64,
     table: String,
@@ -1796,16 +1797,25 @@ impl App {
         let row = self.result.rows[r].clone();
         let cols = self.result.cols.clone();
         let kinds = self.result.kinds.clone();
+        let identity = match &self.session {
+            Some(s) if s.is_sqlite() => Some(s.rowid_after_edit(&t, &col, &row[0], &v)?),
+            _ => None,
+        };
         if self.pending_mode {
             self.pending.push(PendingEdit { table: t, r, c, cols, kinds, before_row: row.clone(), old: row[c].clone(), new: v.clone() });
             self.result.rows[r][c] = v;
+            if let Some(identity) = identity { self.result.rows[r][0] = identity; }
             return Ok(());
         }
         let s = self.session.as_mut().ok_or("Not connected.")?;
-        if s.is_sqlite() {
-            s.update_cell(&t, &col, &row[0], &v)?;
+        let previously_failed = s.save_error.is_some();
+        let saved = if s.is_sqlite() {
+            s.update_cell(&t, &col, &row[0], &v)
         } else {
-            s.odbc_update(&t, &cols, &kinds, &row, c, &v)?;
+            s.odbc_update(&t, &cols, &kinds, &row, c, &v)
+        };
+        if let Err(error) = &saved {
+            if previously_failed || s.save_error.is_none() { return Err(error.clone()); }
         }
         let group = match self.cur_group {
             Some(g) => g,
@@ -1819,7 +1829,8 @@ impl App {
             self.undo.remove(0);
         }
         self.result.rows[r][c] = v;
-        Ok(())
+        if let Some(identity) = identity { self.result.rows[r][0] = identity; }
+        saved.map_err(|e| format!("Edit applied in memory but NOT saved. Retry saving before further edits: {e}"))
     }
 
     /// Take back the last cell edit (or the last group of edits, e.g. one "Replace all").
@@ -1827,6 +1838,7 @@ impl App {
         if let Some(e) = self.pending.pop() {
             if self.browse_table.as_deref() == Some(e.table.as_str()) && e.r < self.result.rows.len() {
                 self.result.rows[e.r][e.c] = e.old.clone();
+                if self.session.as_ref().is_some_and(Session::is_sqlite) { self.result.rows[e.r][0] = e.before_row[0].clone(); }
             }
             self.status = format!("Removed the last pending change ({} left).", self.pending.len());
             return;
@@ -1839,19 +1851,24 @@ impl App {
         let mut n = 0;
         let mut table = String::new();
         while self.undo.last().map(|e| e.group == g).unwrap_or(false) {
-            let e = self.undo.pop().unwrap();
+            let e = self.undo.last().unwrap().clone();
             let Some(s) = self.session.as_mut() else { break };
+            let previously_failed = s.save_error.is_some();
             let res = if s.is_sqlite() {
-                s.update_cell(&e.table, &e.cols[e.col], &e.before_row[0], &e.old)
+                s.rowid_after_edit(&e.table, &e.cols[e.col], &e.before_row[0], &e.new)
+                    .and_then(|identity| s.update_cell(&e.table, &e.cols[e.col], &identity, &e.old))
             } else {
                 let mut after = e.before_row.clone();
                 after[e.col] = e.new.clone();
                 s.odbc_update(&e.table, &e.cols, &e.kinds, &after, e.col, &e.old)
             };
             match res {
-                Ok(()) => n += 1,
+                Ok(()) => { self.undo.pop(); n += 1; }
                 Err(err) => {
-                    self.status = format!("Undo failed: {err}");
+                    if !previously_failed && s.save_error.is_some() {
+                        self.undo.pop();
+                        self.status = format!("Undo applied in memory but NOT saved. Retry saving before further edits: {err}");
+                    } else { self.status = format!("Undo failed; the undo entry was kept: {err}"); }
                     return;
                 }
             }
@@ -4047,13 +4064,20 @@ impl App {
         if self.pending.is_empty() {
             return;
         }
-        let list = std::mem::take(&mut self.pending);
+        let mut list = std::mem::take(&mut self.pending).into_iter();
         self.undo_seq += 1;
         let group = self.undo_seq;
         let (mut ok, mut failed) = (0, 0);
         let mut last = String::new();
-        for e in list {
-            let Some(s) = self.session.as_mut() else { break };
+        while let Some(e) = list.next() {
+            let Some(s) = self.session.as_mut() else {
+                self.pending.push(e);
+                self.pending.extend(list);
+                last = "Not connected; remaining edits kept.".into();
+                failed = self.pending.len();
+                break;
+            };
+            let previously_failed = s.save_error.is_some();
             let res = if s.is_sqlite() {
                 s.update_cell(&e.table, &e.cols[e.c], &e.before_row[0], &e.new)
             } else {
@@ -4064,15 +4088,28 @@ impl App {
                     ok += 1;
                     self.undo.push(UndoEntry { group, table: e.table, col: e.c, cols: e.cols, kinds: e.kinds, before_row: e.before_row, old: e.old, new: e.new });
                 }
-                Err(er) => { failed += 1; last = er; }
+                Err(er) => {
+                    if !previously_failed && s.save_error.is_some() {
+                        ok += 1;
+                        self.undo.push(UndoEntry { group, table: e.table, col: e.c, cols: e.cols, kinds: e.kinds, before_row: e.before_row, old: e.old, new: e.new });
+                        last = format!("The last edit is applied in memory but NOT saved: {er}. Retry saving first; this edit will not be replayed");
+                    } else {
+                        last = er;
+                        self.pending.push(e);
+                    }
+                    self.pending.extend(list);
+                    failed = self.pending.len();
+                    break;
+                }
             }
         }
-        if let Some(t) = self.browse_table.clone() {
+        if self.pending.is_empty() && self.session.as_ref().is_some_and(|s| s.save_error.is_none()) { if let Some(t) = self.browse_table.clone() {
             let edit = self.edit_mode;
             self.browse(&t);
             self.edit_mode = edit;
         }
-        self.status = if failed == 0 { format!("Saved {ok} change(s). Ctrl+Z takes them back.") } else { format!("Saved {ok} change(s), {failed} failed: {last}") };
+        }
+        self.status = if last.is_empty() { format!("Saved {ok} change(s). Ctrl+Z takes them back.") } else { format!("Applied {ok} change(s); {failed} unsaved edits kept for retry. Stopped at: {last}") };
     }
 
     fn discard_pending(&mut self) {
@@ -4109,7 +4146,7 @@ impl App {
                         ui.label(&e.cols[e.c]);
                         ui.label(egui::RichText::new(&e.old).weak());
                         ui.label(egui::RichText::new(&e.new).strong());
-                        if ui.small_button("Remove").on_hover_text("Forget this change").clicked() { remove = Some(i); }
+                        if ui.add_enabled(i + 1 == self.pending.len(), egui::Button::new("Remove").small()).on_hover_text("Remove the last edit first, so later edits keep their correct row identity").clicked() { remove = Some(i); }
                         ui.end_row();
                     }
                 });
@@ -4124,6 +4161,7 @@ impl App {
             let e = self.pending.remove(i);
             if self.browse_table.as_deref() == Some(e.table.as_str()) && e.r < self.result.rows.len() {
                 self.result.rows[e.r][e.c] = e.old.clone();
+                if self.session.as_ref().is_some_and(Session::is_sqlite) { self.result.rows[e.r][0] = e.before_row[0].clone(); }
             }
         }
         if apply { self.apply_pending(); }

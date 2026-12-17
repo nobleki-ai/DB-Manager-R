@@ -45,6 +45,27 @@ fn refuses_overwrite_ambiguous_edits_and_missing_primary_keys() {
 }
 
 #[test]
+fn failed_pending_edits_are_kept_and_navigation_is_guarded() {
+    let mut app = App::new(Some("not-saved.png".into()));
+    assert!(!app.result.rows.is_empty(), "{}", app.status);
+    app.pending_mode = true;
+    app.set_cell(0, 3, "Paris".into()).unwrap();
+    app.set_cell(1, 1, "1".into()).unwrap();
+    app.set_cell(2, 3, "Rome".into()).unwrap();
+    let active = app.active;
+    app.new_tab();
+    assert_eq!(app.active, active);
+    app.apply_pending();
+    assert_eq!(app.pending.len(), 2, "{}", app.status);
+    assert_eq!(app.pending[0].new, "1");
+    assert_eq!(app.pending[1].new, "Rome");
+    assert!(app.status.contains("kept for retry"));
+    app.pending[0].new = "22".into();
+    app.apply_pending();
+    assert!(app.pending.is_empty(), "{}", app.status);
+}
+
+#[test]
 fn credentials_are_redacted_even_with_braces_and_semicolons() {
     let text = db_safety::redact_connection_string("Driver={Access};Dbq=C:\\data.accdb;PWD={secret;other}}value};Uid=alice;password=another-secret;");
     assert_eq!(text, "Driver={Access};Dbq=C:\\data.accdb;Uid=alice");
@@ -78,5 +99,57 @@ fn encrypted_reads_do_not_rewrite_files_and_stale_writes_are_blocked() {
     assert!(stale.update_cell("t", "value", "1", "stale").is_err());
     assert!(stale.save_error.is_some());
     assert_eq!(std::fs::read(&path).unwrap(), current);
+}
+
+#[test]
+fn failed_disk_save_keeps_only_unapplied_pending_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("retry.db");
+    let mut s = Session::new_sqlite(&path, Some("password")).unwrap();
+    s.run("CREATE TABLE t(id INTEGER PRIMARY KEY, value TEXT); INSERT INTO t VALUES(1,'a'),(2,'b')").unwrap();
+    let mut app = App::new(Some("not-saved.png".into()));
+    app.attach(s);
+    app.open_table("t", true);
+    app.pending_mode = true;
+    app.set_cell(0, 2, "first".into()).unwrap();
+    app.set_cell(1, 2, "second".into()).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"external change").unwrap();
+    app.apply_pending();
+    assert_eq!(app.pending.len(), 1, "{}", app.status);
+    assert_eq!(app.pending[0].new, "second");
+    assert_eq!(app.undo.len(), 1);
+    assert!(app.session.as_ref().unwrap().save_error.is_some());
+    assert!(!app.changes_guard());
+    std::fs::write(&path, original).unwrap();
+    app.session.as_mut().unwrap().persist().unwrap();
+    app.apply_pending();
+    assert!(app.pending.is_empty(), "{}", app.status);
+    let mut reopened = Session::open_sqlite(&path, Some("password")).unwrap();
+    assert_eq!(reopened.run("SELECT value FROM t ORDER BY id").unwrap().rows, vec![vec!["first"], vec!["second"]]);
+}
+
+#[test]
+fn sqlite_primary_key_changes_keep_later_edits_and_undo_on_the_same_row() {
+    let mut app = App::new(Some("not-saved.png".into()));
+    let table = app.browse_table.clone().unwrap();
+    let city = app.result.rows[0][3].clone();
+    app.set_cell(0, 1, "101".into()).unwrap();
+    assert_eq!(app.result.rows[0][0], "101");
+    app.set_cell(0, 3, "Changed".into()).unwrap();
+    app.undo_edit();
+    app.undo_edit();
+    assert_eq!(app.result.rows[0][1], "1");
+    assert_eq!(app.result.rows[0][3], city);
+    app.pending_mode = true;
+    app.set_cell(0, 1, "101".into()).unwrap();
+    app.set_cell(0, 3, "Changed again".into()).unwrap();
+    app.apply_pending();
+    assert!(app.pending.is_empty(), "{}", app.status);
+    let result = app.session.as_mut().unwrap().run(&format!("SELECT City FROM {} WHERE id=101", db::qi(0, &table))).unwrap();
+    assert_eq!(result.rows[0][0], "Changed again");
+    app.undo_edit();
+    assert_eq!(app.result.rows[0][1], "1");
+    assert_eq!(app.result.rows[0][3], city);
 }
 
