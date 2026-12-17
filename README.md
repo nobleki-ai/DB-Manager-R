@@ -1,6 +1,8 @@
 # DB Manager -R
 
-A light, free desktop database manager for **Windows (32-bit and 64-bit), Linux and macOS**. One small program (about 11 MB), nothing to install.
+A light, free desktop database manager for **Windows (32-bit and 64-bit), Linux and macOS**.
+
+**Pre-release safeguard build:** this update is for basic build and application checks, not publication. Live Access/server integration, cross-platform packaging and an independent security review are still required before release. The download and packaging information below describes the planned release.
 
 ![Main window](assets/help/main.png)
 
