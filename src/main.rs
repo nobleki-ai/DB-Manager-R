@@ -949,13 +949,17 @@ impl App {
                 Src::Net(n) => Some(format!("{}\t{}\t{}\t{}", c.group, esc(&c.name), esc(&c.key), esc(&format!("{}|{}|{}|{}|{}", n.host, n.port, n.db, n.user, n.tls)))),
                 Src::Files(f) => Some(format!("{}\t{}\t{}\t{}", c.group, esc(&c.name), esc(&c.key), esc(&f.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("|")))),
                 Src::Odbc(cs, _, label) => {
-                    let cs = if c.group == 2 { cs.split(';').filter(|p| !p.to_lowercase().starts_with("pwd=")).collect::<Vec<_>>().join(";") } else { cs.clone() };
+                    let cs = db_safety::redact_connection_string(cs);
                     Some(format!("{}\t{}\t{}\t{}", c.group, esc(&c.name), esc(&cs), esc(label)))
                 }
             }).map(|l| format!("{l}\t{}", c.color.map(|x| x as i32).unwrap_or(-1))))
             .collect();
         save_list(&hist_file("recent.txt"), &lines);
-        let last = format!("{}\n{}", esc(&self.conns[ai].key), tables.iter().map(|t| esc(t)).collect::<Vec<_>>().join("\t"));
+        let identity = match &self.conns[ai].src {
+            Src::Odbc(_, _, _) => format!("odbc:{}:{}", self.conns[ai].group, self.conns[ai].name),
+            _ => self.conns[ai].key.clone(),
+        };
+        let last = format!("{}\n{}", esc(&identity), tables.iter().map(|t| esc(t)).collect::<Vec<_>>().join("\t"));
         if let Some(p) = hist_file("last.txt") {
             let _ = std::fs::write(p, last);
         }
@@ -989,7 +993,7 @@ impl App {
             let mut it = t.splitn(2, '\n');
             let key = unesc(it.next().unwrap_or(""));
             let tabs: Vec<String> = it.next().unwrap_or("").split('\t').filter(|s| !s.is_empty()).map(unesc).collect();
-            if let Some(i) = self.conns.iter().position(|c| c.key == key) {
+            if let Some(i) = self.conns.iter().position(|c| match &c.src { Src::Odbc(_, _, _) => format!("odbc:{}:{}", c.group, c.name) == key, _ => c.key == key }) {
                 if matches!(&self.conns[i].src, Src::Sqlite(p) if !p.exists()) || matches!(&self.conns[i].src, Src::Files(f) if f.iter().any(|p| !p.exists())) {
                     self.status = "The last database file was not found.".into();
                     return;

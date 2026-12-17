@@ -94,3 +94,23 @@ impl Session {
 
 }
 
+pub fn redact_connection_string(input: &str) -> String {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut braced = false;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '{' && !braced { braced = true; }
+        else if c == '}' && braced {
+            if chars.peek() == Some(&'}') { field.push(c); field.push(chars.next().unwrap()); continue; }
+            braced = false;
+        }
+        if c == ';' && !braced { fields.push(std::mem::take(&mut field)); }
+        else { field.push(c); }
+    }
+    if !braced { fields.push(field); }
+    fields.into_iter().filter(|f| f.split_once('=').is_some_and(|(key, _)| {
+        ["driver", "dbq", "server", "database", "user id", "uid", "integratedsecurity", "trustservercertificate", "encrypt"].contains(&key.trim().to_ascii_lowercase().as_str())
+    })).collect::<Vec<_>>().join(";")
+}
+

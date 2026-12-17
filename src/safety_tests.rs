@@ -26,6 +26,13 @@ fn encrypted_database_has_no_plaintext_working_file_and_persists_returning() {
 }
 
 #[test]
+fn credentials_are_redacted_even_with_braces_and_semicolons() {
+    let text = db_safety::redact_connection_string("Driver={Access};Dbq=C:\\data.accdb;PWD={secret;other}}value};Uid=alice;password=another-secret;");
+    assert_eq!(text, "Driver={Access};Dbq=C:\\data.accdb;Uid=alice");
+    assert!(!db_safety::redact_connection_string("server=localhost;password={unterminated").contains("unterminated"));
+}
+
+#[test]
 fn encrypted_reads_do_not_rewrite_files_and_stale_writes_are_blocked() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shared.db");
