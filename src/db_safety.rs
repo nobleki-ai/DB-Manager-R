@@ -113,6 +113,24 @@ impl Session {
 
     pub fn ensure_backup(&mut self) -> Result<(), String> {
         if let Some(error) = &self.save_error { return Err(format!("The last save failed. Retry saving before making more changes: {error}")); }
+        if !self.backup_before_write || self.backup_created { return Ok(()); }
+        let path = match &self.kind {
+            Kind::Sqlite { path, .. } if path.as_os_str() != ":memory:" => path.clone(),
+            Kind::Odbc { cs, sqlserver: false } => {
+                let value = cs.split(';').find_map(|p| p.trim().strip_prefix("Dbq=")).ok_or("Access backup path is missing.")?;
+                value.into()
+            }
+            _ => return Ok(()),
+        };
+        if self.has_transaction() { return Err("Create a safety backup before starting a transaction.".into()); }
+        let bytes = self.snapshot_bytes()?;
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let prefix = format!("{}.before-edit-", path.file_name().unwrap_or_default().to_string_lossy());
+        let mut backup = tempfile::Builder::new().prefix(&prefix).suffix(".bak").tempfile_in(parent).map_err(|e| format!("Safety backup failed; operation stopped: {e}"))?;
+        backup.write_all(&bytes).map_err(|e| e.to_string())?;
+        backup.as_file().sync_all().map_err(|e| e.to_string())?;
+        backup.keep().map_err(|e| e.to_string())?;
+        self.backup_created = true;
         Ok(())
     }
 

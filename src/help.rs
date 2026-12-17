@@ -111,7 +111,8 @@ const TOPICS: &[Topic] = &[
         image: Some(("compare", "Comparing two databases.")),
         body: &[
             "Tools > Backup database saves a dated copy of the open SQLite or Access file. For SQL Server it prepares a BACKUP command in the SQL box, because the server writes the backup.",
-            "Tools > Restore from backup replaces the open file with a backup after asking. A copy of the old file is kept with the ending .before_restore.",
+            "Tools > Restore from backup replaces the open file after asking, and stops if the previous database cannot first be saved with the ending .before_restore. SQLite backups include committed WAL changes; encrypted backups stay encrypted. Close other Access users before file backups/restores.",
+            "Tools > Safety backup before first operation optionally creates a unique backup beside a SQLite/Access database once per connection. A backup failure stops the operation. Backups made before encrypting are still plaintext, so store them securely.",
             "Tools > Compare with another database lists tables, columns, row counts and differing rows between the open database and another one.",
             "Tools > Copy table to another database copies a table (structure and rows) into another database, which can be a different type, for example Access to SQLite.",
         ],

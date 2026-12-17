@@ -817,6 +817,7 @@ impl App {
 
     fn attach(&mut self, mut s: Session) {
         if !self.changes_guard() { return; }
+        s.backup_before_write = self.safety.backup;
         let (group, name, key, src) = if !s.files.is_empty() {
             (
                 5,
@@ -2308,6 +2309,9 @@ impl App {
                     if ui.button("Explain query plan").clicked() { self.explain_plan(); ui.close_menu(); }
                 });
                 ui.menu_button("Tools", |ui| {
+                    if ui.checkbox(&mut self.safety.backup, "Safety backup before first operation (SQLite / Access)").changed() {
+                        if let Some(s) = &mut self.session { s.backup_before_write = self.safety.backup; }
+                    }
                     if ui.button("Export rows (Excel, CSV, JSON)...").clicked() { self.export_data(false); ui.close_menu(); }
                     if ui.button("Import CSV / Excel...").clicked() { self.import_file(); ui.close_menu(); }
                     if ui.button("Design table (columns, indexes)...").clicked() { self.open_design(); ui.close_menu(); }
@@ -3414,13 +3418,6 @@ impl App {
             self.status = "SQL Server saves backups on the server: edit the path in the SQL box and press Run.".into();
             return;
         }
-        if s.engine() == 0 {
-            let _ = s.run("PRAGMA wal_checkpoint(TRUNCATE)");
-            if let Err(e) = s.persist() {
-                self.status = format!("Backup failed: {e}");
-                return;
-            }
-        }
         let Some(src) = self.db_file() else {
             self.status = match self.session.as_ref().map(|s| s.engine()) {
                 Some(3) => "MySQL / MariaDB: make a backup with mysqldump, or copy tables with Tools > Copy table to another database.".into(),
@@ -3433,7 +3430,11 @@ impl App {
         let ext = src.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or("db".into());
         let stamp = chrono::Local::now().format("%Y%m%d_%H%M").to_string();
         let Some(dest) = rfd::FileDialog::new().set_file_name(format!("{stem}_backup_{stamp}.{ext}")).save_file() else { return };
-        self.status = match std::fs::copy(&src, &dest) {
+        self.status = match self.session.as_mut().ok_or("Not connected.".to_string()).and_then(|s| s.snapshot_bytes()).and_then(|bytes| {
+            let n = bytes.len();
+            db_safety::atomic_write(&dest, &bytes)?;
+            Ok(n)
+        }) {
             Ok(n) => format!("Backup saved to {} ({} KB).", dest.display(), n / 1024),
             Err(e) => format!("Backup failed: {e}"),
         };
@@ -3450,12 +3451,19 @@ impl App {
     }
 
     fn restore_now(&mut self, backup: PathBuf) {
+        if !self.changes_guard() { return; }
         let (Some(target), Some(ai)) = (self.db_file(), self.active_conn) else { return };
         let mut safety = target.clone().into_os_string();
         safety.push(".before_restore");
-        let _ = std::fs::copy(&target, &safety);
-        self.session = None; // release the file
-        match std::fs::copy(&backup, &target) {
+        let restored = match std::fs::read(&backup) {
+            Ok(bytes) => bytes,
+            Err(e) => { self.status = format!("Restore stopped: {e}"); return; }
+        };
+        let saved = self.session.as_mut().ok_or("Not connected.".to_string()).and_then(|s| s.snapshot_bytes())
+            .and_then(|bytes| db_safety::atomic_write(std::path::Path::new(&safety), &bytes));
+        if let Err(e) = saved { self.status = format!("Restore stopped: could not save the previous database: {e}"); return; }
+        self.session = None;
+        match db_safety::atomic_write(&target, &restored) {
             Ok(_) => {
                 self.reconnect(ai);
                 if self.session.is_some() {

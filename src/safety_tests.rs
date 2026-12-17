@@ -26,6 +26,31 @@ fn encrypted_database_has_no_plaintext_working_file_and_persists_returning() {
 }
 
 #[test]
+fn encrypt_change_password_decrypt_and_backup_preserve_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("roundtrip.db");
+    let mut session = Session::new_sqlite(&path, None).unwrap();
+    session.run("CREATE TABLE t(id INTEGER PRIMARY KEY, value TEXT)").unwrap();
+    session.run("INSERT INTO t VALUES(1, 'keep me')").unwrap();
+    session.set_password(Some("first")).unwrap();
+    session.backup_before_write = true;
+    session.update_cell("t", "value", "1", "new value").unwrap();
+    let backup = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|s| s == "bak")).unwrap();
+    let mut before = Session::open_sqlite(&backup, Some("first")).unwrap();
+    assert_eq!(before.run("SELECT value FROM t").unwrap().rows[0][0], "keep me");
+    session.set_password(Some("second")).unwrap();
+    assert!(Session::open_sqlite(&path, Some("first")).is_err());
+    session.run("BEGIN").unwrap();
+    session.run("UPDATE t SET value='uncommitted'").unwrap();
+    let mut disk = Session::open_sqlite(&path, Some("second")).unwrap();
+    assert_eq!(disk.run("SELECT value FROM t").unwrap().rows[0][0], "new value");
+    session.run("ROLLBACK").unwrap();
+    session.set_password(None).unwrap();
+    let mut plain = Session::open_sqlite(&path, None).unwrap();
+    assert_eq!(plain.run("SELECT value FROM t").unwrap().rows[0][0], "new value");
+}
+
+#[test]
 fn refuses_overwrite_ambiguous_edits_and_missing_primary_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("existing.db");
@@ -153,3 +178,15 @@ fn sqlite_primary_key_changes_keep_later_edits_and_undo_on_the_same_row() {
     assert_eq!(app.result.rows[0][3], city);
 }
 
+
+#[test]
+fn wal_backup_includes_committed_rows_without_sidecar_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new_sqlite(&dir.path().join("wal.db"), None).unwrap();
+    s.run("PRAGMA journal_mode=WAL; CREATE TABLE t(value TEXT); INSERT INTO t VALUES('committed')").unwrap();
+    let bytes = s.snapshot_bytes().unwrap();
+    let path = dir.path().join("snapshot.db");
+    std::fs::write(&path, bytes).unwrap();
+    let mut reopened = Session::open_sqlite(&path, None).unwrap();
+    assert_eq!(reopened.run("SELECT value FROM t").unwrap().rows[0][0], "committed");
+}
