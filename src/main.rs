@@ -1,6 +1,10 @@
 #![windows_subsystem = "windows"]
 mod cipher;
 mod db;
+mod db_safety;
+mod safeguards;
+#[cfg(test)]
+mod safety_tests;
 mod help;
 mod highlight;
 mod net;
@@ -1546,6 +1550,7 @@ impl App {
                 let mut close = false;
                 egui::Window::new("Database encryption").collapsible(false).show(ctx, |ui| {
                     ui.label("Set a password to encrypt this SQLite file (AES-256, SQLCipher 4 format), or remove encryption.");
+                    ui.weak("Existing backups keep their old password, or remain unencrypted if made before encryption. Keep them secure.");
                     ui.add(egui::TextEdit::singleline(&mut self.password).password(true));
                     ui.horizontal(|ui| {
                         go = ui.button("Encrypt / change password").clicked();

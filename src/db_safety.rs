@@ -1,0 +1,96 @@
+use crate::{cipher, db::{self, Kind, Session}};
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+
+pub struct SavedState {
+    pub plain_hash: [u8; 32],
+    pub file_hash: [u8; 32],
+}
+
+impl SavedState {
+    pub fn new(plain: &[u8], file: &[u8]) -> Self {
+        Self { plain_hash: Sha256::digest(plain).into(), file_hash: Sha256::digest(file).into() }
+    }
+
+    pub fn check_file(&self, path: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("Cannot verify the original database: {e}"))?;
+        if self.file_hash != <[u8; 32]>::from(Sha256::digest(&bytes)) {
+            return Err("The encrypted file was changed outside this connection. The external file was not overwritten. Save a recovery copy and reopen the database to reconcile changes.".into());
+        }
+        Ok(())
+    }
+}
+use std::{io::Write, path::Path};
+
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| format!("Could not replace the database; original preserved: {}", e.error))?;
+    Ok(())
+}
+
+fn normalize_snapshot(bytes: &mut [u8]) -> Result<(), String> {
+    if bytes.len() < 100 || !cipher::is_plain_sqlite(bytes) { return Err("The database snapshot has an invalid SQLite header.".into()); }
+    // Serialized snapshots include WAL pages but must not depend on a separate WAL file.
+    bytes[18] = 1;
+    bytes[19] = 1;
+    Ok(())
+}
+
+pub fn memory_database(bytes: &[u8]) -> Result<Connection, String> {
+    let mut normalized = zeroize::Zeroizing::new(bytes.to_vec());
+    normalize_snapshot(&mut normalized)?;
+    let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    conn.deserialize_read_exact(rusqlite::MAIN_DB, &normalized[..], normalized.len(), false).map_err(|e| e.to_string())?;
+    // Serialized WAL headers cannot be reopened without their WAL. Our snapshots contain all pages.
+    conn.pragma_update(None, "journal_mode", "MEMORY").map_err(|e| e.to_string())?;
+    protect_memory(&mut conn)?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+pub fn protect_memory(conn: &mut Connection) -> Result<(), String> {
+    conn.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;").map_err(|e| e.to_string())?;
+    conn.authorizer(Some(|ctx: rusqlite::hooks::AuthContext<'_>| {
+        use rusqlite::hooks::{AuthAction, Authorization};
+        match ctx.action {
+            AuthAction::Attach { .. } => Authorization::Deny,
+            AuthAction::Pragma { pragma_name, pragma_value: Some(_) }
+                if ["temp_store", "temp_store_directory", "data_store_directory", "journal_mode", "writable_schema", "page_size"].iter().any(|p| pragma_name.eq_ignore_ascii_case(p)) => Authorization::Deny,
+            _ => Authorization::Allow,
+        }
+    })).map_err(|e| e.to_string())
+}
+
+impl Session {
+    pub fn has_transaction(&self) -> bool {
+        match &self.kind { Kind::Sqlite { conn, .. } => !conn.is_autocommit(), _ => false }
+    }
+
+    pub fn ensure_backup(&mut self) -> Result<(), String> {
+        if let Some(error) = &self.save_error { return Err(format!("The last save failed. Retry saving before making more changes: {error}")); }
+        Ok(())
+    }
+
+    pub fn snapshot_bytes(&mut self) -> Result<Vec<u8>, String> {
+        match &mut self.kind {
+            Kind::Sqlite { conn, enc, .. } => {
+                if !conn.is_autocommit() { return Err("Commit or roll back before making a backup.".into()); }
+                let plain = conn.serialize(rusqlite::MAIN_DB).map_err(|e| e.to_string())?;
+                match enc {
+                    Some(keys) => cipher::encrypt(&plain, keys),
+                    None => { let mut bytes = plain.to_vec(); normalize_snapshot(&mut bytes)?; Ok(bytes) }
+                }
+            }
+            Kind::Odbc { cs, sqlserver: false } => {
+                let path = cs.split(';').find_map(|p| p.trim().strip_prefix("Dbq=")).ok_or("Access backup path is missing.")?;
+                std::fs::read(path).map_err(|e| e.to_string())
+            }
+            _ => Err("Use the server's backup tools for this connection.".into()),
+        }
+    }
+
+}
+

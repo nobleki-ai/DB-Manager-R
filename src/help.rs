@@ -99,7 +99,9 @@ const TOPICS: &[Topic] = &[
         image: Some(("encrypt", "Setting, changing or removing the password of an SQLite file.")),
         body: &[
             "Choose Encryption... on the toolbar to protect the open SQLite file with a password, change the password, or remove it.",
-            "The file on disk stays encrypted; changes are written back to it as you make them. A lock symbol in the status bar shows an encrypted file is open.",
+            "Encrypted databases stay in memory, without decrypted working files. Committed changes are encrypted and atomically saved. Uncommitted transactions stay in memory. A lock symbol marks encrypted files. Only 4096-byte pages with 80 reserved bytes are supported; incompatible conversions stop without overwriting the original.",
+            "If saving fails, further changes stop. Retry saving or save an encrypted recovery copy before closing. An edit already applied in memory will not be replayed. A detected external file change blocks overwriting it: save a recovery copy, close and reconcile. Use only one writer per encrypted file.",
+            "Existing backups retain their old passwords, or remain plaintext if made before encryption. OS swap, crash dumps, clipboard and explicit exports may expose sensitive information; this pre-release build has not completed its security review.",
         ],
     },
     Topic {

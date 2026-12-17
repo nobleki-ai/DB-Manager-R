@@ -41,7 +41,7 @@ pub fn open_mysql(n: &NetInfo) -> Result<Session, String> {
     }
     let conn = mysql::Conn::new(b).map_err(|e| e.to_string())?;
     let label = format!("MySQL - {}{}", n.host, if n.db.is_empty() { String::new() } else { format!("/{}", n.db) });
-    Ok(Session { kind: Kind::Mysql { conn: RefCell::new(conn) }, label, net: Some(n.clone()), files: vec![] })
+    Ok(Session { kind: Kind::Mysql { conn: RefCell::new(conn) }, label, net: Some(n.clone()), files: vec![], backup_before_write: false, backup_created: false, save_error: None, saved_state: None })
 }
 
 pub fn open_pg(n: &NetInfo) -> Result<Session, String> {
@@ -55,7 +55,7 @@ pub fn open_pg(n: &NetInfo) -> Result<Session, String> {
         cfg.connect(postgres::NoTls).map_err(|e| e.to_string())?
     };
     let label = format!("PostgreSQL - {}/{}", n.host, if n.db.is_empty() { "postgres" } else { &n.db });
-    Ok(Session { kind: Kind::Pg { client: RefCell::new(client) }, label, net: Some(n.clone()), files: vec![] })
+    Ok(Session { kind: Kind::Pg { client: RefCell::new(client) }, label, net: Some(n.clone()), files: vec![], backup_before_write: false, backup_created: false, save_error: None, saved_state: None })
 }
 
 pub fn mysql_run(conn: &RefCell<mysql::Conn>, sql: &str) -> Result<QueryResult, String> {
@@ -243,10 +243,10 @@ pub fn open_files(paths: &[PathBuf]) -> Result<Session, String> {
     let first = paths.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let label = if paths.len() > 1 { format!("Files - {first} (+{})", paths.len() - 1) } else { format!("File - {first}") };
     Ok(Session {
-        kind: Kind::Sqlite { conn, path: PathBuf::from(":memory:"), work: PathBuf::from(":memory:"), enc: None },
+        kind: Kind::Sqlite { conn, path: PathBuf::from(":memory:"), enc: None },
         label,
         net: None,
-        files: paths.to_vec(),
+        files: paths.to_vec(), backup_before_write: false, backup_created: false, save_error: None, saved_state: None,
     })
 }
 

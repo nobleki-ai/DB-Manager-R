@@ -946,10 +946,12 @@ dependencies = [
  "rusqlite",
  "rust_xlsxwriter",
  "sha2 0.10.9",
+ "tempfile",
  "tiberius",
  "tokio",
  "tokio-util",
  "winit",
+ "zeroize",
 ]
 
 [[package]]

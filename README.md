@@ -55,7 +55,8 @@ For Access files on Windows you need the "Microsoft Access Driver (*.mdb, *.accd
 
 - Passwords for SQL Server, MySQL, PostgreSQL and Access are **never saved**. The list of recent databases stores only names, paths, servers and user names.
 - Tables open **read-only**; switch to **Edit** to change data. Changes can be undone with Ctrl+Z, or collected and reviewed first with *Review before saving*.
-- Encrypted SQLite files are decrypted into a private temporary copy while open and written back encrypted as you work.
+- Encrypted SQLite databases stay **in memory**, with memory-only temporary storage; this build does not create decrypted working files. Keys are cleared on drop. Committed changes are authenticated, encrypted and saved through an atomic replacement. Unchanged reads do not rewrite the file.
+- If an encrypted save fails, further changes are blocked: **Retry saving** or **Save encrypted recovery copy** before closing. A changed-on-disk fingerprint blocks detected external overwrites; this is not a cross-process locking protocol, so use only one writer per encrypted file.
 
 ## Build from source
 
@@ -84,6 +85,8 @@ Command line: `database4_rs --screenshot out.png` starts the program, saves a pi
 - Encrypted SQLite follows the SQLCipher 4 format (AES-256-CBC, HMAC-SHA512, PBKDF2 256000 rounds). Compatibility with every tool has not been exhaustively tested; keep a backup before encrypting an important file.
 - CSV / Excel tables live in memory: use Export or Copy table to keep changes.
 - Row data shown in the grid is limited to 200,000 rows per query.
+- Encryption is limited to 4096-byte pages with 80 reserved bytes; incompatible conversions fail without overwriting the original. Historical plaintext temporary files/backups from older builds are not automatically searched for or removed.
+- In-memory plaintext and passwords can still be exposed through OS swap, crash dumps, clipboard/export or a compromised account; comprehensive memory handling and live server/driver security tests remain release gates. Some connection, schema, bulk-edit and maintenance operations still run synchronously.
 
 ## Size
 

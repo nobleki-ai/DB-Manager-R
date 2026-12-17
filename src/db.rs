@@ -76,7 +76,6 @@ pub enum Kind {
     Sqlite {
         conn: Connection,
         path: PathBuf,
-        work: PathBuf,
         enc: Option<Keys>,
     },
     Odbc {
@@ -98,6 +97,10 @@ pub struct Session {
     pub net: Option<NetInfo>,
     /// CSV / Excel files this session was built from (it lives in memory)
     pub files: Vec<PathBuf>,
+    pub backup_before_write: bool,
+    pub backup_created: bool,
+    pub save_error: Option<String>,
+    pub saved_state: Option<crate::db_safety::SavedState>,
 }
 
 pub fn access_connection_string(path: &str, password: &str) -> String {
@@ -108,29 +111,23 @@ pub fn access_connection_string(path: &str, password: &str) -> String {
     cs
 }
 
-fn temp_work(name: &str) -> PathBuf {
-    let mut p = std::env::temp_dir();
-    let id: u32 = {
-        let mut b = [0u8; 4];
-        getrandom::getrandom(&mut b).ok();
-        u32::from_le_bytes(b)
-    };
-    p.push(format!("db4_{id:08x}_{name}"));
-    p
-}
 
 fn prepare_for_cipher(conn: &Connection) -> Result<(), String> {
-    // SQLCipher-style files need 4096-byte pages with 80 reserved bytes per page.
+    // Set page size first: that pragma resets SQLite's requested reserve size.
+    conn.execute_batch("PRAGMA page_size=4096;").map_err(|e| e.to_string())?;
     unsafe {
         let mut n: i32 = 80;
-        rusqlite::ffi::sqlite3_file_control(
+        let rc = rusqlite::ffi::sqlite3_file_control(
             conn.handle(),
             c"main".as_ptr(),
             38, // SQLITE_FCNTL_RESERVE_BYTES
             &mut n as *mut i32 as *mut std::ffi::c_void,
         );
+        if rc != rusqlite::ffi::SQLITE_OK {
+            return Err(format!("Could not reserve encryption page space (SQLite {rc})."));
+        }
     }
-    conn.execute_batch("PRAGMA page_size=4096; VACUUM;").map_err(|e| e.to_string())
+    conn.execute_batch("VACUUM;").map_err(|e| e.to_string())
 }
 
 impl Session {
@@ -140,42 +137,42 @@ impl Session {
         if data.is_empty() || cipher::is_plain_sqlite(&data) {
             let conn = Connection::open(path).map_err(|e| e.to_string())?;
             return Ok(Session {
-                kind: Kind::Sqlite { conn, path: path.into(), work: path.into(), enc: None },
-                label: format!("SQLite - {name}"), net: None, files: vec![],
+                kind: Kind::Sqlite { conn, path: path.into(), enc: None },
+                label: format!("SQLite - {name}"), net: None, files: vec![], backup_before_write: false, backup_created: false, save_error: None, saved_state: None,
             });
         }
         let pw = password.ok_or_else(|| "ENCRYPTED".to_string())?;
         let (plain, keys) = cipher::decrypt(&data, pw)?;
-        let work = temp_work(&name);
-        std::fs::write(&work, plain).map_err(|e| e.to_string())?;
-        let conn = Connection::open(&work).map_err(|e| e.to_string())?;
+        let mut conn = crate::db_safety::memory_database(&plain)?;
+        let saved_state = Some(crate::db_safety::SavedState::new(&conn.serialize(rusqlite::MAIN_DB).map_err(|e| e.to_string())?, &data));
         Ok(Session {
-            kind: Kind::Sqlite { conn, path: path.into(), work, enc: Some(keys) },
-            label: format!("SQLite (encrypted) - {name}"), net: None, files: vec![],
+            kind: Kind::Sqlite { conn, path: path.into(), enc: Some(keys) },
+            label: format!("SQLite (encrypted) - {name}"), net: None, files: vec![], backup_before_write: false, backup_created: false, save_error: None, saved_state,
         })
     }
 
     pub fn new_sqlite(path: &Path, password: Option<&str>) -> Result<Session, String> {
-        if path.exists() {
-            std::fs::remove_file(path).map_err(|e| e.to_string())?;
-        }
+        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+            .map_err(|e| format!("Cannot create database (existing files are never overwritten): {e}"))?;
+        drop(created);
         let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         match password {
             None => {
                 let conn = Connection::open(path).map_err(|e| e.to_string())?;
                 conn.execute_batch("PRAGMA user_version=0;").map_err(|e| e.to_string())?;
                 Ok(Session {
-                    kind: Kind::Sqlite { conn, path: path.into(), work: path.into(), enc: None },
-                    label: format!("SQLite - {name}"), net: None, files: vec![],
+                    kind: Kind::Sqlite { conn, path: path.into(), enc: None },
+                    label: format!("SQLite - {name}"), net: None, files: vec![], backup_before_write: false, backup_created: false, save_error: None, saved_state: None,
                 })
             }
             Some(pw) => {
-                let work = temp_work(&name);
-                let conn = Connection::open(&work).map_err(|e| e.to_string())?;
+                let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
                 prepare_for_cipher(&conn)?;
+                let mut conn = conn;
+                crate::db_safety::protect_memory(&mut conn)?;
                 let mut s = Session {
-                    kind: Kind::Sqlite { conn, path: path.into(), work, enc: Some(cipher::new_keys(pw)) },
-                    label: format!("SQLite (encrypted) - {name}"), net: None, files: vec![],
+                    kind: Kind::Sqlite { conn, path: path.into(), enc: Some(cipher::new_keys(pw)?) },
+                    label: format!("SQLite (encrypted) - {name}"), net: None, files: vec![], backup_before_write: false, backup_created: false, save_error: None, saved_state: None,
                 };
                 s.persist()?;
                 Ok(s)
@@ -184,7 +181,7 @@ impl Session {
     }
 
     pub fn open_odbc(cs: String, sqlserver: bool, label: String) -> Result<Session, String> {
-        let s = Session { kind: Kind::Odbc { cs, sqlserver }, label, net: None, files: vec![] };
+        let s = Session { kind: Kind::Odbc { cs, sqlserver }, label, net: None, files: vec![], backup_before_write: false, backup_created: false, save_error: None, saved_state: None };
         s.list_tables()?;
         Ok(s)
     }
@@ -281,53 +278,78 @@ impl Session {
         matches!(&self.kind, Kind::Sqlite { enc: Some(_), .. })
     }
 
-    /// Write the working copy back to the encrypted file.
+    /// Persist only committed state; uncommitted transactions remain in memory.
     pub fn persist(&mut self) -> Result<(), String> {
-        if let Kind::Sqlite { conn, path, work, enc: Some(keys) } = &self.kind {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-            let plain = std::fs::read(work).map_err(|e| e.to_string())?;
-            let bytes = cipher::encrypt(&plain, keys)?;
-            let tmp = path.with_extension("db4tmp");
-            std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        let result = (|| {
+            if let Kind::Sqlite { conn, path, enc: Some(keys) } = &mut self.kind {
+                if conn.is_autocommit() {
+                    let plain = conn.serialize(rusqlite::MAIN_DB).map_err(|e| e.to_string())?;
+                    if let Some(state) = &self.saved_state {
+                        use sha2::Digest;
+                        if self.save_error.is_none() && state.plain_hash == <[u8; 32]>::from(sha2::Sha256::digest(&*plain)) { return Ok(()); }
+                        state.check_file(path)?;
+                    }
+                    let bytes = cipher::encrypt(&plain, keys)?;
+                    crate::db_safety::atomic_write(path, &bytes)?;
+                    self.saved_state = Some(crate::db_safety::SavedState::new(&plain, &bytes));
+                }
+            }
+            Ok(())
+        })();
+        self.save_error = result.as_ref().err().cloned();
+        result
     }
 
-    /// Turn encryption on, change the password, or (None) remove it.
     pub fn set_password(&mut self, pw: Option<&str>) -> Result<(), String> {
-        let Kind::Sqlite { conn, path, work, enc } = &mut self.kind else {
+        self.ensure_backup()?;
+        let Kind::Sqlite { conn, path, enc } = &mut self.kind else {
             return Err("Encryption applies to SQLite files only.".into());
         };
-        match pw {
-            Some(p) => {
-                if enc.is_none() {
-                    // move to a private working copy so the original path holds the encrypted file
-                    let name = path.file_name().unwrap().to_string_lossy().to_string();
-                    let w = temp_work(&name);
-                    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
-                    std::fs::copy(&*work, &w).map_err(|e| e.to_string())?;
-                    let c = Connection::open(&w).map_err(|e| e.to_string())?;
-                    prepare_for_cipher(&c)?;
-                    *conn = c;
-                    *work = w;
-                }
-                *enc = Some(cipher::new_keys(p));
-                self.label = self.label.replace("SQLite -", "SQLite (encrypted) -");
-                self.persist()
-            }
-            None => {
-                if enc.is_some() {
-                    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
-                    std::fs::copy(&*work, &*path).map_err(|e| e.to_string())?;
-                    *conn = Connection::open(&*path).map_err(|e| e.to_string())?;
-                    *work = path.clone();
-                    *enc = None;
-                    self.label = self.label.replace("(encrypted) ", "");
-                }
-                Ok(())
-            }
+        if !conn.is_autocommit() {
+            return Err("Commit or roll back the open transaction before changing encryption.".into());
         }
+        if let Some(state) = &self.saved_state { state.check_file(path)?; }
+        if let Some(password) = pw {
+            let keys = cipher::new_keys(password)?;
+            let mut candidate = if enc.is_some() {
+                let plain = conn.serialize(rusqlite::MAIN_DB).map_err(|e| e.to_string())?;
+                crate::db_safety::memory_database(&plain)?
+            } else {
+                let mut candidate = Connection::open_in_memory().map_err(|e| e.to_string())?;
+                rusqlite::backup::Backup::new(conn, &mut candidate).map_err(|e| e.to_string())?
+                    .run_to_completion(100, std::time::Duration::from_millis(5), None).map_err(|e| e.to_string())?;
+                prepare_for_cipher(&candidate)?;
+                candidate
+            };
+            let plain = candidate.serialize(rusqlite::MAIN_DB).map_err(|e| e.to_string())?;
+            let bytes = cipher::encrypt(&plain, &keys)?;
+            let saved_state = crate::db_safety::SavedState::new(&plain, &bytes);
+            drop(plain);
+            if enc.is_none() { crate::db_safety::protect_memory(&mut candidate)?; }
+            if enc.is_none() {
+                let busy: i32 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+                if busy != 0 { return Err("The database is busy in another connection. Close it before changing encryption.".into()); }
+            }
+            // Windows cannot replace an open SQLite file: close its handle only after the in-memory copy is ready.
+            *conn = candidate;
+            *enc = Some(keys);
+            self.label = self.label.replace("SQLite -", "SQLite (encrypted) -");
+            if let Err(error) = crate::db_safety::atomic_write(path, &bytes) {
+                self.save_error = Some(error.clone());
+                return Err(error);
+            }
+            self.saved_state = Some(saved_state);
+        } else if enc.is_some() {
+            let plain = conn.serialize(rusqlite::MAIN_DB).map_err(|e| e.to_string())?;
+            crate::db_safety::atomic_write(path, &plain)?;
+            drop(plain);
+            let candidate = Connection::open(&*path).map_err(|e| e.to_string())?;
+            *conn = candidate;
+            *enc = None;
+            self.saved_state = None;
+            self.label = self.label.replace("(encrypted) ", "");
+        }
+        Ok(())
     }
 
     pub fn list_tables(&self) -> Result<Vec<String>, String> {
@@ -363,17 +385,16 @@ impl Session {
     }
 
     pub fn run(&mut self, sql: &str) -> Result<QueryResult, String> {
+        self.ensure_backup()?;
         let res = match &self.kind {
             Kind::Sqlite { conn, .. } => run_sqlite(conn, sql),
             Kind::Mysql { conn } => crate::net::mysql_run(conn, sql),
             Kind::Pg { client } => crate::net::pg_run(client, sql),
             Kind::Odbc { cs, sqlserver: true } => crate::tds::run(cs, sql),
             Kind::Odbc { cs, .. } => access_run(cs, sql),
-        }?;
-        if res.cols.is_empty() {
-            self.persist()?;
-        }
-        Ok(res)
+        };
+        self.persist()?;
+        res
     }
 
     /// Access / SQL Server: change one cell, finding the row by its current values.
