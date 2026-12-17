@@ -148,6 +148,7 @@ struct App {
     user: String,
     windows_auth: bool,
     trust_cert: bool,
+    use_tls: bool,
     pending_encrypted: Option<PathBuf>,
     edit: Option<(usize, usize, String)>,
     screenshot: Option<String>,
@@ -405,7 +406,8 @@ impl App {
             database: String::new(),
             user: String::new(),
             windows_auth: cfg!(windows),
-            trust_cert: true,
+            trust_cert: false,
+            use_tls: true,
             pending_encrypted: None,
             edit: None,
             screenshot,
@@ -788,7 +790,7 @@ impl App {
                 self.database = n.db.clone();
                 self.user = n.user.clone();
                 self.password.clear();
-                self.trust_cert = n.tls;
+                self.use_tls = n.tls;
                 self.status.clear();
                 self.dialog = if n.kind == 3 { Dialog::MySql } else { Dialog::Postgres };
             }
@@ -1396,8 +1398,9 @@ impl App {
                             ui.label("Password:");
                             ui.add(egui::TextEdit::singleline(&mut self.password).password(true));
                         });
-                        ui.checkbox(&mut self.trust_cert, "Use an encrypted connection (TLS)");
-                        ui.weak(if my { "MySQL 8 and MariaDB usually need TLS on." } else { "Turn TLS on only if your server requires it." });
+                        ui.checkbox(&mut self.use_tls, "Use TLS (verify server certificate)");
+                        ui.weak("TLS checks the server identity using your system's trusted certificates.");
+                        if !self.use_tls { ui.colored_label(ui.visuals().error_fg_color, "TLS is off: credentials and data may cross the network unencrypted."); }
                         ui.horizontal(|ui| {
                             go = ui.button("Connect").clicked();
                             close = ui.button("Cancel").clicked();
@@ -1409,7 +1412,7 @@ impl App {
                         Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse::<u16>().unwrap()),
                         _ => (self.server.trim().to_string(), if my { 3306 } else { 5432 }),
                     };
-                    let n = db::NetInfo { kind: if my { 3 } else { 4 }, host, port, db: self.database.trim().to_string(), user: self.user.trim().to_string(), pw: self.password.clone(), tls: self.trust_cert };
+                    let n = db::NetInfo { kind: if my { 3 } else { 4 }, host, port, db: self.database.trim().to_string(), user: self.user.trim().to_string(), pw: self.password.clone(), tls: self.use_tls };
                     self.status = "Connecting...".into();
                     match Self::open_src(&Src::Net(n), None) {
                         Ok(s) => {
@@ -1468,7 +1471,8 @@ impl App {
                                     ui.add(egui::TextEdit::singleline(&mut self.password).password(true));
                                 });
                             }
-                            ui.checkbox(&mut self.trust_cert, "Trust server certificate");
+                            ui.checkbox(&mut self.trust_cert, "Skip certificate verification (unsafe; local testing only)");
+                            if self.trust_cert { ui.colored_label(ui.visuals().error_fg_color, "Warning: the server identity will not be checked."); }
                         }
                         ui.horizontal(|ui| {
                             go = ui.button("Connect").clicked();
@@ -3752,7 +3756,7 @@ impl App {
         self.database.clear();
         self.user = if kind == 3 { "root".into() } else { "postgres".into() };
         self.password.clear();
-        self.trust_cert = kind == 3;
+        self.use_tls = true;
         self.status.clear();
         self.dialog = if kind == 3 { Dialog::MySql } else { Dialog::Postgres };
     }

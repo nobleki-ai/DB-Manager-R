@@ -40,7 +40,7 @@ const TOPICS: &[Topic] = &[
             "SQLite: choose Open SQLite and pick the file. If the file is encrypted, you are asked for its password. New SQLite creates an empty database (with an optional password).",
             "Access: choose Access, pick the .mdb or .accdb file and type its password if it has one. This uses the Microsoft Access driver installed on your PC.",
             "SQL Server: choose SQL Server, type the server (for example localhost,1433), the database name, and either use Windows login or a user name and password. Named instances written as host\\instance are not supported; use host,port instead.",
-            "MySQL / MariaDB and PostgreSQL: choose MySQL or PostgreSQL, type the server (host or host:port), the database, your user and password. Turn on the encrypted connection (TLS) if your server needs it (MySQL 8 usually does). These use built-in drivers, so nothing else has to be installed.",
+            "MySQL / MariaDB and PostgreSQL: enter the server (host or host:port), database, user and password. Verified TLS is on by default. SQL Server also requests encryption and verifies certificates. Do not disable TLS or enable SQL Server's unsafe certificate bypass on untrusted networks. These use built-in drivers.",
             "CSV / Excel: choose CSV / Excel and pick one or more files. Each CSV file (or Excel sheet) becomes a table you can browse, sort, filter and query with SQL. The first row is used as column names. Changes stay in memory; use Export rows to save, or copy the table into a SQLite file.",
             "Click a database in the connection list to switch to it. Passwords for SQL Server, Access, MySQL and PostgreSQL are never saved.",
         ],

@@ -15,7 +15,7 @@ pub fn connection_string(server: &str, database: &str, windows_auth: bool, user:
         Some((h, p)) => (h.trim(), p.trim()),
         None => (server, "1433"),
     };
-    let mut cs = format!("server=tcp:{host},{port};");
+    let mut cs = format!("server=tcp:{host},{port};Encrypt=true;");
     if !database.trim().is_empty() {
         cs += &format!("database={};", database.trim());
     }

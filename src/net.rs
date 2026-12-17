@@ -37,7 +37,7 @@ pub fn open_mysql(n: &NetInfo) -> Result<Session, String> {
         b = b.db_name(Some(n.db.clone()));
     }
     if n.tls {
-        b = b.ssl_opts(Some(mysql::SslOpts::default().with_danger_accept_invalid_certs(true).with_danger_skip_domain_validation(true)));
+        b = b.ssl_opts(Some(mysql::SslOpts::default()));
     }
     let conn = mysql::Conn::new(b).map_err(|e| e.to_string())?;
     let label = format!("MySQL - {}{}", n.host, if n.db.is_empty() { String::new() } else { format!("/{}", n.db) });
@@ -49,7 +49,8 @@ pub fn open_pg(n: &NetInfo) -> Result<Session, String> {
     cfg.host(&n.host).port(n.port).user(&n.user).password(&n.pw).connect_timeout(std::time::Duration::from_secs(10));
     cfg.dbname(if n.db.is_empty() { "postgres" } else { &n.db });
     let client = if n.tls {
-        let tls = native_tls::TlsConnector::builder().danger_accept_invalid_certs(true).build().map_err(|e| e.to_string())?;
+        cfg.ssl_mode(postgres::config::SslMode::Require);
+        let tls = native_tls::TlsConnector::builder().build().map_err(|e| e.to_string())?;
         cfg.connect(postgres_native_tls::MakeTlsConnector::new(tls)).map_err(|e| e.to_string())?
     } else {
         cfg.connect(postgres::NoTls).map_err(|e| e.to_string())?
