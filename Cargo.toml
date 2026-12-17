@@ -76,6 +76,9 @@ opt-level = 2
 [target.'cfg(windows)'.dependencies]
 odbc-api = "30.1.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = "0.30"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # bundle OpenSSL so the Linux program needs no system TLS library
 openssl = { version = "0.10", features = ["vendored"] }

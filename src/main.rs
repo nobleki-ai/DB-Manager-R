@@ -3061,7 +3061,10 @@ impl eframe::App for App {
                 for p in &img.pixels {
                     bytes.extend_from_slice(&p.to_array());
                 }
-                let _ = image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8);
+                if let Err(e) = image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8) {
+                    eprintln!("Screenshot could not be saved: {e}");
+                    std::process::exit(1);
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -3139,9 +3142,21 @@ fn main() -> eframe::Result {
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
     let mut vp = egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]).with_title("DB Manager -R");
     if shot.is_some() {
-        vp = vp.with_active(false).with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        vp = vp.with_active(false);
+        #[cfg(windows)]
+        { vp = vp.with_window_level(egui::WindowLevel::AlwaysOnBottom); }
     }
     let opts = eframe::NativeOptions { viewport: vp, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    let opts = if shot.is_some() {
+        eframe::NativeOptions {
+            event_loop_builder: Some(Box::new(|builder| {
+                use winit::platform::macos::EventLoopBuilderExtMacOS;
+                builder.with_activate_ignoring_other_apps(false);
+            })),
+            ..opts
+        }
+    } else { opts };
     eframe::run_native("DB Manager -R", opts, Box::new(move |_cc| Ok(Box::new(App::new(shot.clone())))))
 }
 
