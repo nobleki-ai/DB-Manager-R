@@ -737,18 +737,21 @@ impl App {
         self.active = i;
     }
     fn switch_tab(&mut self, i: usize) {
+        if !self.changes_guard() { return; }
         if i != self.active && i < self.tabs.len() {
             self.save_current();
             self.load_tab(i);
         }
     }
     fn new_tab(&mut self) {
+        if !self.changes_guard() { return; }
         self.save_current();
         self.tabs.push(Tab::default());
         let i = self.tabs.len() - 1;
         self.load_tab(i);
     }
     fn close_tab(&mut self, i: usize) {
+        if !self.changes_guard() { return; }
         if self.tabs.len() <= 1 {
             return;
         }
@@ -764,6 +767,7 @@ impl App {
         }
     }
     fn open_table(&mut self, t: &str, edit: bool) {
+        if !self.changes_guard() { return; }
         if self.browse_table.as_deref() != Some(t) {
             if let Some(j) = self.tabs.iter().enumerate().position(|(k, tb)| k != self.active && tb.table.as_deref() == Some(t)) {
                 self.switch_tab(j);
@@ -789,6 +793,7 @@ impl App {
     }
 
     fn reconnect(&mut self, i: usize) {
+        if !self.changes_guard() { return; }
         let c = self.conns[i].clone();
         match c.src {
             Src::Sqlite(p) => self.open_sqlite(p, None),
@@ -809,7 +814,8 @@ impl App {
         }
     }
 
-    fn attach(&mut self, s: Session) {
+    fn attach(&mut self, mut s: Session) {
+        if !self.changes_guard() { return; }
         let (group, name, key, src) = if !s.files.is_empty() {
             (
                 5,
@@ -1072,6 +1078,7 @@ impl App {
     }
 
     fn open_sqlite(&mut self, path: PathBuf, pw: Option<String>) {
+        if !self.changes_guard() { return; }
         match Session::open_sqlite(&path, pw.as_deref()) {
             Ok(s) => {
                 self.pending_encrypted = None;
@@ -1370,6 +1377,7 @@ impl App {
                 if go {
                     let p = PathBuf::from(self.path.trim());
                     if new {
+                        if !self.changes_guard() { return; }
                         let pw = if self.password.is_empty() { None } else { Some(self.password.clone()) };
                         match Session::new_sqlite(&p, pw.as_deref()) {
                             Ok(s) => {
@@ -3061,6 +3069,7 @@ impl eframe::App for App {
         }
         self.dialogs(ctx);
         self.tool_windows(ctx);
+        self.safety_windows(ctx);
         self.save_session();
         if let Some(path) = self.screenshot.clone() {
             self.frames += 1;
@@ -3784,6 +3793,7 @@ impl App {
 impl App {
     /// Tab menu actions: 0 pin/unpin, 1 duplicate, 2 move left, 3 move right, 4 close others.
     fn tab_op(&mut self, action: u8, i: usize, title: String) {
+        if !self.changes_guard() { return; }
         match action {
             0 => {
                 if !self.pinned.remove(&title) {
@@ -4442,6 +4452,7 @@ impl App {
 }
 impl App {
     fn disconnect(&mut self) {
+        if !self.changes_guard() { return; }
         self.session = None;
         self.tables.clear();
         self.active_conn = None;

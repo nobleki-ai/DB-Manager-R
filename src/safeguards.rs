@@ -46,6 +46,27 @@ impl Default for State {
 }
 
 impl App {
+    pub fn changes_guard(&mut self) -> bool {
+        if self.session.as_ref().is_some_and(|s| s.save_error.is_some()) {
+            self.status = "The database has unsaved data after a save failure. Retry saving before leaving this connection.".into();
+            return false;
+        }
+        if self.safety.job.is_some() || self.cancel_reply.is_some() {
+            self.status = "Wait for the running query or cancel it first.".into();
+            return false;
+        }
+        if !self.pending.is_empty() || self.edit.is_some() {
+            self.show_pending = !self.pending.is_empty();
+            self.status = "Unsaved changes: finish the active cell, then apply or discard pending edits first.".into();
+            return false;
+        }
+        if self.session.as_ref().is_some_and(Session::has_transaction) {
+            self.status = "An SQL transaction is open. Run COMMIT or ROLLBACK before leaving this connection.".into();
+            return false;
+        }
+        true
+    }
+
     pub fn safety_windows(&mut self, ctx: &egui::Context) {
         if let Some(error) = self.session.as_ref().and_then(|s| s.save_error.clone()) {
             egui::Modal::new(egui::Id::new("database-save-failed")).show(ctx, |ui| {
@@ -65,6 +86,24 @@ impl App {
                     }
                 }
                 ui.label(&self.status);
+            });
+        }
+        if self.screenshot.is_none() && ctx.input(|i| i.viewport().close_requested()) && !self.safety.allow_exit {
+            if self.safety.job.is_some() || self.cancel_reply.is_some() || !self.pending.is_empty() || self.edit.is_some() || self.session.as_ref().is_some_and(|s| s.has_transaction() || s.save_error.is_some()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.safety.show_exit = true;
+            }
+        }
+        if self.safety.show_exit {
+            egui::Modal::new(egui::Id::new("unsaved-exit")).show(ctx, |ui| {
+                ui.heading("Unsaved work");
+                ui.label("Apply or discard pending cell edits and COMMIT or ROLLBACK any SQL transaction before closing.");
+                if self.safety.job.is_some() { ui.label("Wait for the running query to finish or cancel it first."); }
+                if ui.button("Keep working").clicked() { self.safety.show_exit = false; self.show_pending = !self.pending.is_empty(); }
+                if self.safety.job.is_none() && self.cancel_reply.is_none() && ui.button("Discard unsaved work and exit").clicked() {
+                    self.safety.allow_exit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             });
         }
     }

@@ -76,6 +76,7 @@ const TOPICS: &[Topic] = &[
             "Format (or Ctrl+Shift+F) tidies the query: keywords in capitals, one clause per line, the column list and AND / OR conditions indented.",
             "Drag the line under the editor to make it taller or shorter, or use Hide editor to give all the room to the results.",
             "Every query you run is remembered. Open History / Snippets to run an old query again, or save the SQL as a named snippet.",
+            "Commit or roll back SQL transactions before leaving the connection. SQLite navigation and close warnings track open transactions; server transaction state is not yet tracked. Access/SQL Server use a new connection per Run, so transaction scripts must be submitted together.",
         ],
     },
     Topic {

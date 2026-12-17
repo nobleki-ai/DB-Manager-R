@@ -62,6 +62,7 @@ For Access files on Windows you need the "Microsoft Access Driver (*.mdb, *.accd
 ## Safeguards in this build
 
 - **Safe row changes:** server and Access grid edits/deletes require a primary key; tables without one remain queryable. SQLite cell updates and single-row deletes roll back unless exactly one row matches. Failed undo entries are retained.
+- **Unsaved work:** finish the active cell and apply/discard pending edits before changing tabs or connections. Open SQLite transactions require COMMIT/ROLLBACK before navigating away. Closing warns about pending work, running queries, transactions and failed saves.
 
 ## Build from source
 
@@ -90,6 +91,7 @@ Command line: `database4_rs --screenshot out.png` starts the program, saves a pi
 - Encrypted SQLite follows the SQLCipher 4 format (AES-256-CBC, HMAC-SHA512, PBKDF2 256000 rounds). Compatibility with every tool has not been exhaustively tested; keep a backup before encrypting an important file.
 - CSV / Excel tables live in memory: use Export or Copy table to keep changes.
 - Row data shown in the grid is limited to 200,000 rows per query.
+- Transaction navigation warnings currently track SQLite only. Always COMMIT/ROLLBACK server transactions yourself. Access and SQL Server use a fresh connection per Run, so multi-step transactions must be submitted as one SQL script.
 - Encryption is limited to 4096-byte pages with 80 reserved bytes; incompatible conversions fail without overwriting the original. Historical plaintext temporary files/backups from older builds are not automatically searched for or removed.
 - In-memory plaintext and passwords can still be exposed through OS swap, crash dumps, clipboard/export or a compromised account; comprehensive memory handling and live server/driver security tests remain release gates. Some connection, schema, bulk-edit and maintenance operations still run synchronously.
 
