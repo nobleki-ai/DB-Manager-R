@@ -123,6 +123,8 @@ const TOOL_ITEMS: [(u8, &str); 9] = [
 ];
 
 struct App {
+    safety: safeguards::State,
+    cancel_reply: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     tabs: Vec<Tab>,
     active: usize,
     conns: Vec<Conn>,
@@ -383,6 +385,8 @@ impl App {
     fn new(screenshot: Option<String>) -> Self {
         let screenshot_none = screenshot.is_some();
         let mut a = App {
+            safety: safeguards::State::default(),
+            cancel_reply: None,
             tabs: vec![Tab::default()],
             active: 0,
             conns: vec![],
@@ -519,8 +523,12 @@ impl App {
     }
 
     fn demo(&mut self) {
-        let mut p = std::env::temp_dir();
-        p.push("db4_demo_sample.db");
+        let dir = match tempfile::Builder::new().prefix("db4-demo-").tempdir() {
+            Ok(dir) => dir,
+            Err(e) => { self.status = format!("Could not create demo: {e}"); return; }
+        };
+        let p = dir.path().join("db4_demo_sample.db");
+        self.safety.demo_dir = Some(dir);
         if let Ok(mut s) = Session::new_sqlite(&p, Some("demo")) {
             if let Err(e) = s.run("CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT, city TEXT, balance REAL); \
                 INSERT INTO customers(name,city,balance) VALUES('Ada Lovelace','London',120.5),('Alan Turing','Wilmslow',99),('Grace Hopper','New York',310.25),('Linus Torvalds','Portland',-42.75),('Zero Sum','Nowhere',0);\

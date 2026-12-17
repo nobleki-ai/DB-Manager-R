@@ -1,3 +1,50 @@
+use crate::{App, QueryResult, Session, db, egui};
+use std::{sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant}};
+
+struct QueryReply {
+    session: Session,
+    result: Result<QueryResult, String>,
+    elapsed_ms: u128,
+    tables: Option<Result<Vec<String>, String>>,
+    columns: Option<Result<Vec<(String, String)>, String>>,
+}
+
+pub struct QueryJob {
+    receiver: mpsc::Receiver<QueryReply>,
+    cancel: Arc<AtomicBool>,
+    sqlite_interrupt: Option<rusqlite::InterruptHandle>,
+    pg_cancel: Option<postgres::CancelToken>,
+    mysql_cancel: Option<(db::NetInfo, u32)>,
+    pub table: Option<String>,
+    pub offset: usize,
+    pub active_tab: usize,
+    pub cancel_supported: bool,
+}
+
+impl QueryJob {
+    pub fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(handle) = &self.sqlite_interrupt { handle.interrupt(); }
+    }
+}
+
+pub struct State {
+    pub job: Option<QueryJob>,
+    pub offset: usize,
+    pub next_page: bool,
+    pub show_exit: bool,
+    pub allow_exit: bool,
+    pub backup: bool,
+    pub driver_report: Option<String>,
+    pub demo_dir: Option<tempfile::TempDir>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self { job: None, offset: 0, next_page: false, show_exit: false, allow_exit: false, backup: false, driver_report: None, demo_dir: None }
+    }
+}
+
 impl App {
     pub fn safety_windows(&mut self, ctx: &egui::Context) {
         if let Some(error) = self.session.as_ref().and_then(|s| s.save_error.clone()) {
