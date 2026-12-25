@@ -98,7 +98,8 @@ pub(crate) fn cell(row: &Row, i: usize, ct: ColumnType) -> String {
 pub(crate) type TdsClient = Client<tokio_util::compat::Compat<TcpStream>>;
 
 pub(crate) async fn connect(cs: &str) -> Result<TdsClient, String> {
-    let config = Config::from_ado_string(cs).map_err(|e| e.to_string())?;
+    let mut config = Config::from_ado_string(cs).map_err(|e| e.to_string())?;
+    config.command_timeout(None);
     let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| format!("Cannot reach the server: {e}"))?;
     tcp.set_nodelay(true).ok();
     Client::connect(config, tcp.compat_write()).await.map_err(|e| e.to_string())
@@ -162,7 +163,8 @@ pub fn list_tables(cs: &str) -> Result<Vec<String>, String> {
 pub fn plan_text(cs: &str, sql: &str) -> Result<Vec<String>, String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     rt.block_on(async {
-        let config = Config::from_ado_string(cs).map_err(|e| e.to_string())?;
+        let mut config = Config::from_ado_string(cs).map_err(|e| e.to_string())?;
+        config.command_timeout(None);
         let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| format!("Cannot reach the server: {e}"))?;
         tcp.set_nodelay(true).ok();
         let mut client = Client::connect(config, tcp.compat_write()).await.map_err(|e| e.to_string())?;
@@ -181,7 +183,8 @@ pub fn plan_text(cs: &str, sql: &str) -> Result<Vec<String>, String> {
     })
 }
 async fn stream_async(cs: &str, sql: &str, params: &[String], head: crate::fetch::Head<'_>, row: crate::fetch::RowFn<'_>) -> Result<(), String> {
-    let config = Config::from_ado_string(cs).map_err(|e| e.to_string())?;
+    let mut config = Config::from_ado_string(cs).map_err(|e| e.to_string())?;
+    config.command_timeout(None);
     let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| format!("Cannot reach the server: {e}"))?;
     tcp.set_nodelay(true).ok();
     let mut client = Client::connect(config, tcp.compat_write()).await.map_err(|e| e.to_string())?;

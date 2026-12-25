@@ -373,7 +373,10 @@ impl Spec {
                 p.push(if self.eng == 2 { format!("IIf({x} IS NULL,{a},{b})") } else { format!("CASE WHEN {x} IS NULL THEN {a} ELSE {b} END") });
             }
             let asc = o.asc != reverse;
-            p.push(format!("{x} {}", if asc { "ASC" } else { "DESC" }));
+            let sort_x = if self.eng == 4 && o.kind == CK::Num {
+                format!("CASE WHEN {x} IS NULL THEN NULL ELSE CAST({x} AS numeric) END")
+            } else { x };
+            p.push(format!("{sort_x} {}", if asc { "ASC" } else { "DESC" }));
         }
         p.join(", ")
     }

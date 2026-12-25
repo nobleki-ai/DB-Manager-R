@@ -191,6 +191,10 @@ pub fn run_script(tx: &mut Tx, conn: &mut dyn Conn, eng: u8, stmts: &[Stmt], lin
         let ms = t0.elapsed().as_millis();
         match r {
             Ok(res) => {
+                if cancel.load(Ordering::Relaxed) {
+                    out.cancelled = true;
+                    tx.on_cancel(conn);
+                }
                 let detail = if res.cols.is_empty() { res.message.clone() } else { format!("{} row(s) returned", res.rows.len()) };
                 out.msgs.push(StmtMsg { line, ms, text: one_line(&s.text), ok: true, detail });
                 if !res.cols.is_empty() { out.results.push(res); }

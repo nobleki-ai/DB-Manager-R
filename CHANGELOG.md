@@ -2,6 +2,8 @@
 
 ## 1.6.2
 
+Server integration reliability: PostgreSQL nullable numeric sorting and keyset paging now work correctly, script cancellation is reported even when the server returns normally, and SQL Server connections no longer use Tiberius's 30-second I/O bound. SQL Server transaction tests now inspect uncommitted data on the transaction connection instead of blocking on a separate connection.
+
 Fixed the Zoom slider in the status bar: dragging it with the mouse no longer jumps. The size is applied when the mouse button is let go (the percentage shows the value while dragging); clicking the bar, the keyboard and Ctrl + mouse wheel work as before.
 
 ## 1.6.1

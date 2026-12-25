@@ -227,12 +227,21 @@ fn transactions(k: Kind, s: &mut Session) {
     let seen = |s: &mut Session| s.run(&format!("SELECT COUNT(*) FROM {TABLE} WHERE id = 900001")).unwrap().rows[0][0].trim().to_string();
     tx.run_statement(conn.as_mut(), eng, &format!("INSERT INTO {TABLE} (id, grp, score, note) VALUES (900001, 'tx', 1, 'tx')"), &cancel).unwrap();
     assert!(tx.open, "the transaction must be tracked (SQL Server: @@TRANCOUNT, MariaDB: @@in_transaction)");
-    assert_eq!(seen(s), "0", "uncommitted change visible from a second connection");
+    if k == Kind::SqlServer {
+        assert_eq!(conn.run("SELECT COUNT(*) FROM dbm_it WHERE id = 900001", &cancel).unwrap().rows[0][0].trim(), "1", "the transaction connection must see its insert");
+    } else {
+        assert_eq!(seen(s), "0", "uncommitted change visible from a second connection");
+    }
     tx.run_statement(conn.as_mut(), eng, "COMMIT", &cancel).unwrap();
     assert!(!tx.open);
     assert_eq!(seen(s), "1");
     tx.run_statement(conn.as_mut(), eng, &format!("DELETE FROM {TABLE} WHERE id = 900001"), &cancel).unwrap();
     assert!(tx.open);
+    if k == Kind::SqlServer {
+        assert_eq!(conn.run("SELECT COUNT(*) FROM dbm_it WHERE id = 900001", &cancel).unwrap().rows[0][0].trim(), "0", "the transaction connection must see its delete");
+    } else {
+        assert_eq!(seen(s), "1", "uncommitted delete visible from a second connection");
+    }
     tx.run_statement(conn.as_mut(), eng, "ROLLBACK", &cancel).unwrap();
     assert_eq!(seen(s), "1", "Rollback must undo the delete");
     // typed BEGIN / COMMIT are tracked too
