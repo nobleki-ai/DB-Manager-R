@@ -355,3 +355,12 @@ DB Manager -R is built from the open-source Rust crates below (versions as of re
 The SQLite database engine (bundled by the rusqlite crate) is in the public domain. The Consolas font used for the SQL editor is read from the user's own Windows fonts folder at run time and is not distributed with this program.
 
 On Linux builds the OpenSSL library (Apache-2.0) is bundled through the openssl-src crate so that no system TLS library is needed.
+
+Added in 1.6.0 (the full list of their own dependencies is in `Cargo.lock`; all are pure Rust and need no OpenSSL or C library):
+
+| Crate | Version | License |
+|---|---|---|
+| egui_plot | 0.31.0 | MIT OR Apache-2.0 |
+| keyring | 3.6.3 | MIT OR Apache-2.0 |
+
+The `keyring` crate uses the Windows Credential Manager, the macOS Keychain (`apple-native`) and, on Linux, the kernel keyring (`linux-native`, which needs no system library).

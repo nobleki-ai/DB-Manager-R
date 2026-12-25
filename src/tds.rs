@@ -8,12 +8,18 @@ use tokio_util::compat::TokioAsyncWriteCompatExt;
 /// Build the connection text used by this module.
 pub fn connection_string(server: &str, database: &str, windows_auth: bool, user: &str, password: &str, trust: bool) -> Result<String, String> {
     let server = server.trim();
-    if server.contains('\\') {
-        return Err("Named instances (host\\instance) are not supported by the built-in driver. Use host,port instead, e.g. localhost,1433.".into());
-    }
-    let (host, port) = match server.split_once(',') {
-        Some((h, p)) => (h.trim(), p.trim()),
-        None => (server, "1433"),
+    let resolved;
+    let (host, port) = if let Some((h, inst)) = crate::ssrp::split_instance(server) {
+        // a named instance: the SQL Server Browser tells which TCP port it listens on
+        resolved = crate::ssrp::resolve_port(h, inst)?.to_string();
+        (h, resolved.as_str())
+    } else if server.contains('\\') {
+        return Err("Write a named instance as host\\INSTANCE (both parts), or use host,port.".into());
+    } else {
+        match server.split_once(',') {
+            Some((h, p)) => (h.trim(), p.trim()),
+            None => (server, "1433"),
+        }
     };
     let mut cs = format!("server=tcp:{host},{port};Encrypt=true;");
     if !database.trim().is_empty() {
@@ -30,7 +36,7 @@ pub fn connection_string(server: &str, database: &str, windows_auth: bool, user:
     Ok(cs)
 }
 
-fn kind_of(t: ColumnType) -> u8 {
+pub(crate) fn kind_of(t: ColumnType) -> u8 {
     use ColumnType::*;
     match t {
         Bit | Bitn | Int1 | Int2 | Int4 | Int8 | Intn | Decimaln | Numericn => 1,
@@ -39,7 +45,7 @@ fn kind_of(t: ColumnType) -> u8 {
     }
 }
 
-fn cell(row: &Row, i: usize, ct: ColumnType) -> String {
+pub(crate) fn cell(row: &Row, i: usize, ct: ColumnType) -> String {
     use ColumnType::*;
     match ct {
         Datetime | Datetime4 | Datetimen | Datetime2 => {
@@ -89,11 +95,21 @@ fn cell(row: &Row, i: usize, ct: ColumnType) -> String {
     }
 }
 
-async fn run_async(cs: &str, sql: &str) -> Result<QueryResult, String> {
+pub(crate) type TdsClient = Client<tokio_util::compat::Compat<TcpStream>>;
+
+pub(crate) async fn connect(cs: &str) -> Result<TdsClient, String> {
     let config = Config::from_ado_string(cs).map_err(|e| e.to_string())?;
     let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| format!("Cannot reach the server: {e}"))?;
     tcp.set_nodelay(true).ok();
-    let mut client = Client::connect(config, tcp.compat_write()).await.map_err(|e| e.to_string())?;
+    Client::connect(config, tcp.compat_write()).await.map_err(|e| e.to_string())
+}
+
+async fn run_async(cs: &str, sql: &str) -> Result<QueryResult, String> {
+    let mut client = connect(cs).await?;
+    exec_on(&mut client, sql).await
+}
+
+pub(crate) async fn exec_on(client: &mut TdsClient, sql: &str) -> Result<QueryResult, String> {
     let mut stream = client.simple_query(sql).await.map_err(|e| e.to_string())?;
     let mut cols: Vec<String> = vec![];
     let mut types: Vec<ColumnType> = vec![];
@@ -111,7 +127,7 @@ async fn run_async(cs: &str, sql: &str) -> Result<QueryResult, String> {
             QueryItem::Row(r) => {
                 if sets == 1 && rows.len() < MAX_ROWS {
                     rows.push((0..types.len()).map(|i| cell(&r, i, types[i])).collect());
-                }
+                } else if sets == 1 { break; } // display cap reached: stop reading, the connection is closed when we return
             }
         }
     }
@@ -163,4 +179,67 @@ pub fn plan_text(cs: &str, sql: &str) -> Result<Vec<String>, String> {
         let _ = client.simple_query("SET SHOWPLAN_TEXT OFF").await;
         Ok(out)
     })
+}
+async fn stream_async(cs: &str, sql: &str, params: &[String], head: crate::fetch::Head<'_>, row: crate::fetch::RowFn<'_>) -> Result<(), String> {
+    let config = Config::from_ado_string(cs).map_err(|e| e.to_string())?;
+    let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| format!("Cannot reach the server: {e}"))?;
+    tcp.set_nodelay(true).ok();
+    let mut client = Client::connect(config, tcp.compat_write()).await.map_err(|e| e.to_string())?;
+    let refs: Vec<&dyn tiberius::ToSql> = params.iter().map(|p| p as &dyn tiberius::ToSql).collect();
+    let mut stream = client.query(sql, &refs).await.map_err(|e| e.to_string())?;
+    let mut types: Vec<ColumnType> = vec![];
+    let mut sets = 0;
+    while let Some(item) = stream.try_next().await.map_err(|e| e.to_string())? {
+        match item {
+            QueryItem::Metadata(m) => {
+                sets += 1;
+                if sets == 1 {
+                    let cols: Vec<String> = m.columns().iter().map(|c| c.name().to_string()).collect();
+                    types = m.columns().iter().map(|c| c.column_type()).collect();
+                    head(&cols);
+                }
+            }
+            QueryItem::Row(r) => {
+                if sets == 1 {
+                    let v: Vec<String> = (0..types.len()).map(|i| cell(&r, i, types[i])).collect();
+                    if !row(&v) { break; }
+                } else { break; }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Stream rows of a parameterised read query; dropping the connection ends the stream early.
+pub fn stream(cs: &str, sql: &str, params: &[String], cancelled: &std::sync::atomic::AtomicBool, head: crate::fetch::Head<'_>, row: crate::fetch::RowFn<'_>) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        tokio::select! {
+            result = tokio::time::timeout(std::time::Duration::from_secs(6 * 3600), stream_async(cs, sql, params, head, row)) => result.map_err(|_| "SQL Server read timed out.".to_string())?,
+            _ = async { while !cancelled.load(std::sync::atomic::Ordering::Relaxed) { tokio::time::sleep(std::time::Duration::from_millis(50)).await; } } => Err(crate::fetch::CANCELLED.into()),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connection_string;
+
+    #[test]
+    fn host_port_and_defaults() {
+        assert_eq!(connection_string("db1,1444", "Sales", false, "sa", "p;w", false).unwrap(), "server=tcp:db1,1444;Encrypt=true;database=Sales;user id=sa;password={p;w};");
+        assert!(connection_string("db1", "", false, "u", "p", true).unwrap().starts_with("server=tcp:db1,1433;"));
+        assert!(connection_string("db1", "", false, "u", "p", true).unwrap().ends_with("TrustServerCertificate=true;"));
+    }
+
+    #[test]
+    fn windows_login_sends_no_user_or_password() {
+        let cs = connection_string("db1,1433", "", true, "ignored", "secret", false).unwrap();
+        assert!(cs.contains("IntegratedSecurity=true;") && !cs.contains("secret") && !cs.contains("user id"));
+    }
+
+    #[test]
+    fn a_half_written_instance_is_explained() {
+        assert!(connection_string("host\\", "", true, "", "", false).unwrap_err().contains("host\\INSTANCE"));
+    }
 }

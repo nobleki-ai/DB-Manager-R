@@ -115,6 +115,7 @@ pub fn format_sql(sql: &str) -> String {
             _ => None,
         }
     };
+    #[allow(clippy::reversed_empty_ranges)]
     macro_rules! newline {
         ($indent:expr) => {{
             while out.ends_with(' ') {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub const MAX_ROWS: usize = 200_000;
 pub const PAGE_ROWS: usize = 500;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 pub struct QueryResult {
     pub cols: Vec<String>,
     pub rows: Vec<Vec<String>>,
@@ -114,9 +114,17 @@ fn prepare_for_cipher(conn: &Connection) -> Result<(), String> {
 
 impl Session {
     pub fn open_sqlite(path: &Path, password: Option<&str>) -> Result<Session, String> {
+        Self::open_sqlite_opts(path, password, false)
+    }
+
+    /// `confirmed`: the person already agreed to open a large encrypted file into memory.
+    pub fn open_sqlite_opts(path: &Path, password: Option<&str>, confirmed: bool) -> Result<Session, String> {
+        use std::io::Read;
         let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let data = std::fs::read(path).map_err(|e| e.to_string())?;
-        if data.is_empty() || cipher::is_plain_sqlite(&data) {
+        let mut head = [0u8; 16];
+        let got = std::fs::File::open(path).map_err(|e| e.to_string())?.read(&mut head).map_err(|e| e.to_string())?;
+        let file_len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        if got == 0 || cipher::is_plain_sqlite(&head[..got]) {
             let conn = Connection::open(path).map_err(|e| e.to_string())?;
             return Ok(Session {
                 kind: Kind::Sqlite { conn, path: path.into(), enc: None },
@@ -124,6 +132,8 @@ impl Session {
             });
         }
         let pw = password.ok_or_else(|| "ENCRYPTED".to_string())?;
+        cipher::check_size(file_len, crate::settings_get("encrypted_warn_mb").and_then(|v| v.parse().ok()).unwrap_or(500), confirmed)?;
+        let data = std::fs::read(path).map_err(|e| e.to_string())?;
         let (plain, keys) = cipher::decrypt(&data, pw)?;
         let mut conn = crate::db_safety::memory_database(&plain)?;
         let saved_state = Some(crate::db_safety::SavedState::new(&conn.serialize(rusqlite::MAIN_DB).map_err(|e| e.to_string())?, &data));
@@ -243,9 +253,8 @@ impl Session {
                 }
             }
             _ => {
-                let r = self.run(&format!("SELECT TOP 1 * FROM [{t}]"))?;
-                for c in &r.cols {
-                    cols.push((c.clone(), String::new()));
+                if let Kind::Odbc { cs, .. } = &self.kind {
+                    cols = access_describe(cs, t)?;
                 }
             }
         }
@@ -358,7 +367,8 @@ impl Session {
 
     pub fn browse_page_sql(&mut self, table: &str, offset: usize) -> Result<String, String> {
         let eng = self.engine();
-        let keys = if eng == 0 { vec!["rowid".into()] } else { self.primary_keys(table)? };
+        // Key lookup only gives a stable order; if the driver cannot report keys (common with Access), browse unordered.
+        let keys = if eng == 0 { vec!["rowid".into()] } else { self.primary_keys(table).unwrap_or_default() };
         if keys.is_empty() && offset > 0 { return Err("Paging requires a primary key for stable row ordering. Add a key or use an explicit SQL query.".into()); }
         if eng == 2 && offset + PAGE_ROWS + 1 > MAX_ROWS { return Err("Access browsing is limited to 200,000 rows. Use a filtered SQL query for later rows.".into()); }
         let order = if keys.is_empty() { String::new() } else { format!(" ORDER BY {}", keys.iter().map(|k| qi(eng, k)).collect::<Vec<_>>().join(", ")) };
@@ -553,7 +563,7 @@ fn access_list_tables(cs: &str) -> Result<Vec<String>, String> {
 fn access_run(cs: &str, sql: &str) -> Result<QueryResult, String> {
     let env = Environment::new().map_err(|e| e.to_string())?;
     let conn = env.connect_with_connection_string(cs, ConnectionOptions::default()).map_err(|e| e.to_string())?;
-    match conn.execute(sql, (), Some(30)).map_err(|e| e.to_string())? {
+    match conn.execute(sql, (), None).map_err(|e| e.to_string())? {
         Some(cur) => read_cursor(cur),
         None => Ok(QueryResult { message: "Statement executed.".into(), ..Default::default() }),
     }
@@ -593,3 +603,30 @@ pub(crate) fn read_cursor(mut cur: impl odbc_api::Cursor) -> Result<QueryResult,
     Ok(QueryResult { cols, rows, message, kinds })
 }
 
+
+/// Access: column names with the type names the driver reports (used to pick numeric / date / text handling).
+#[cfg(windows)]
+fn access_describe(cs: &str, table: &str) -> Result<Vec<(String, String)>, String> {
+    use odbc_api::ResultSetMetadata;
+    let env = Environment::new().map_err(|e| e.to_string())?;
+    let conn = env.connect_with_connection_string(cs, ConnectionOptions::default()).map_err(|e| e.to_string())?;
+    let Some(mut cur) = conn.execute(&format!("SELECT TOP 1 * FROM {}", qi(2, table)), (), None).map_err(|e| e.to_string())? else { return Ok(vec![]) };
+    let names: Vec<String> = cur.column_names().map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    Ok(names.into_iter().enumerate().map(|(i, n)| { let d = cur.col_data_type(i as u16 + 1).map(|d| format!("{d:?}")).unwrap_or_default(); (n, d) }).collect())
+}
+
+#[cfg(not(windows))]
+fn access_describe(_cs: &str, _table: &str) -> Result<Vec<(String, String)>, String> {
+    Err("Microsoft Access files can only be opened on Windows.".into())
+}
+
+/// 12345 -> "12,345"
+pub fn group_number(n: i64) -> String {
+    let s = n.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(','); }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}

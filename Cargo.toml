@@ -1,6 +1,6 @@
 [package]
 name = "database4_rs"
-version = "1.0.0"
+version = "1.6.2"
 edition = "2024"
 description = "DB Manager -R: a light desktop database manager for SQLite (incl. encrypted), Access, SQL Server, MySQL/MariaDB, PostgreSQL and CSV/Excel files"
 license = "MIT"
@@ -9,18 +9,32 @@ keywords = ["database", "sqlite", "gui", "sql", "egui"]
 categories = ["database", "gui"]
 publish = false
 
+[lib]
+name = "database4_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "database4_rs"
+path = "src/main.rs"
+test = false
+
 [features]
+# integration tests against real MySQL, MariaDB, PostgreSQL and SQL Server servers (see README, Developer notes)
+server-tests = []
+# very large database tests
+slow-tests = []
 # extra scripted screens used to take the documentation screenshots; off in normal builds
 test-hooks = []
 
 [dependencies]
 aes = "0.8"
-arboard = { version = "3.7.0", default-features = false }
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 calamine = "0.40.0"
 cbc = "0.1"
 chrono = "0.4.45"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui_extras = "0.31"
+egui_plot = "0.31"
 futures-util = "0.3.34"
 getrandom = "0.2"
 hmac = "0.12"
@@ -32,7 +46,7 @@ postgres = "0.19.15"
 postgres-native-tls = "0.5.3"
 rfd = "0.15"
 rusqlite = { version = "0.43.0", features = ["bundled", "serialize", "backup", "hooks"] }
-rust_xlsxwriter = "0.105.0"
+rust_xlsxwriter = { version = "0.105.0", features = ["constant_memory"] }
 sha2 = "0.10"
 tempfile = "3"
 zeroize = { version = "1", features = ["derive"] }
@@ -63,7 +77,7 @@ opt-level = 2
 opt-level = 2
 strip = true
 panic = "abort"
-lto = "thin"
+lto = false
 codegen-units = 16
 debug = false
 [profile.release.package."*"]
@@ -77,10 +91,15 @@ opt-level = 2
 
 [target.'cfg(windows)'.dependencies]
 odbc-api = "30.1.0"
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# the kernel keyring (pure Rust); no system library is needed
+keyring = { version = "3", default-features = false, features = ["linux-native"] }
 # bundle OpenSSL so the Linux program needs no system TLS library
 openssl = { version = "0.10", features = ["vendored"] }
+
